@@ -114,10 +114,15 @@ struct PickedPhotoFile: Transferable {
 private extension View {
     /// iOS 27 added the picker's search text. Before it, and with no text, the picker opens on the library.
     @ViewBuilder func pickerSearchText(_ text: String?) -> some View {
+        #if compiler(>=6.4)
         if #available(iOS 27, *), let text {
             photosPickerSearchText(text)
         } else {
             self
         }
+        #else
+        // The iOS 26 SDK doesn't declare this modifier, even inside a runtime availability check.
+        self
+        #endif
     }
 }
