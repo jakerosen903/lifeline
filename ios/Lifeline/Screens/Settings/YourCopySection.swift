@@ -1,17 +1,16 @@
 import LifelineKit
 import SwiftUI
-import UIKit
 import UniformTypeIdentifiers
 
-/// Settings → "Your copy": Export a copy… and Restore from a copy… (M6).
+/// Settings → "Your copy" saves or restores the entire archive.
 struct YourCopySection: View {
     @Bindable var viewModel: BackupViewModel
     @State private var picking = false
 
     var body: some View {
         Section {
-            Button("Export a copy…") { viewModel.export() }
-                .disabled(viewModel.progressText != nil)
+            Button("Save archive to Files…") { viewModel.export() }
+                .disabled(!viewModel.canStart)
                 .accessibilityIdentifier("settings.export")
             if let progress = viewModel.progressText {
                 Label(progress, systemImage: "arrow.triangle.2.circlepath").font(.footnote).foregroundStyle(Theme.secondaryText)
@@ -23,6 +22,7 @@ struct YourCopySection: View {
             Button("Restore from a copy…") {
                 if let path = viewModel.testRestorePath { viewModel.chose(URL(fileURLWithPath: path)) } else { picking = true }
             }
+            .disabled(!viewModel.canStart)
             .accessibilityIdentifier("settings.restore")
             if let summary = viewModel.summaryText {
                 VStack(alignment: .leading, spacing: 8) {
@@ -47,24 +47,26 @@ struct YourCopySection: View {
         } header: {
             Text("Your copy")
         } footer: {
-            Text("One file with every recording, memory and date. Nothing leaves the phone unless you share the file. A copy in Files stays on this phone until you share it to iCloud Drive or another place.")
+            Text("Anyone with this file can read your transcripts, see your photos and listen to your recordings, including hidden ones. Save a copy somewhere else in case you lose this phone.")
         }
-        .fileImporter(isPresented: $picking, allowedContentTypes: [UTType(filenameExtension: "lifeline") ?? .zip, .zip]) { result in
+        .fileImporter(isPresented: $picking, allowedContentTypes: [ArchiveFile.contentType, .zip]) { result in
             if case .success(let url) = result { viewModel.chose(url) }
         }
-        .sheet(item: $viewModel.shareURL, onDismiss: viewModel.shareClosed) { url in
-            ShareSheet(items: [url])
-        }
+        .fileExporter(isPresented: $viewModel.showingExporter,
+                      item: viewModel.pendingExport.map { ArchiveFile(url: $0.file) },
+                      contentTypes: [ArchiveFile.contentType],
+                      defaultFilename: viewModel.pendingExport?.file.lastPathComponent,
+                      onCompletion: { viewModel.finishExport($0) },
+                      onCancellation: { viewModel.finishExport(nil) })
     }
 }
 
-extension URL: @retroactive Identifiable {
-    public var id: String { absoluteString }
-}
+/// Pass the file to the system without loading hours of recordings into memory.
+private struct ArchiveFile: Transferable {
+    static let contentType = UTType(exportedAs: "com.jakerosen.lifeline.archive", conformingTo: .zip)
+    let url: URL
 
-/// The system share sheet, for the exported file.
-private struct ShareSheet: UIViewControllerRepresentable {
-    let items: [Any]
-    func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: items, applicationActivities: nil) }
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: contentType) { SentTransferredFile($0.url) }
+    }
 }

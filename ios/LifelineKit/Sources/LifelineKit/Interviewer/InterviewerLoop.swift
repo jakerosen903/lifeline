@@ -156,7 +156,8 @@ public actor InterviewerLoop {
             suspended = false
             await offerPending()
             askIfAwaiting()
-        case .transcriptFinal, .segmentClosed, .failed, .heard:
+        case .firstWrite, .captureEnded, .transcriptionReady, .transcriptionUnavailable,
+             .transcriptFinal, .segmentClosed, .failed, .heard:
             break
         }
     }

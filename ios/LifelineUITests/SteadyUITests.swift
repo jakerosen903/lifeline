@@ -33,24 +33,23 @@ final class SteadyUITests: XCTestCase {
     }
 
     @MainActor
-    func testNoKeyLineOpensSettingsAndSavingAKeyStartsSorting() {
-        let app = launchToTimeline(arguments: ["-uiTesting-noKey"])
-        app.startSession(review: false)
-        sleep(2)
+    func testLocalRecordingWithLegacyKeyHasNoSortingOrSuggestionsAfterRelaunch() {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let app = launchToTimeline(arguments: ["-uiTesting-localOnly", "-uiTesting-db", root.path])
+        app.startSession()
+        XCTAssertTrue(app.staticTexts["session.segment"].firstMatch.waitForExistence(timeout: 10))
         app.finishSession()
-        let keyLine = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ AND label == %@", "timeline.sorting", "Add a key in Settings to sort what you say")).firstMatch
-        XCTAssertTrue(keyLine.waitForExistence(timeout: 8), "the timeline says a key is needed")
-        XCTAssertTrue(app.waitHittable(keyLine, timeout: 3))
-        keyLine.tap()
-        let field = app.textFields["settings.apiKey"]
-        XCTAssertTrue(field.waitForExistence(timeout: 5), "the key line opens Settings")
-        field.tap()
-        field.typeText("sk-ant-api03-" + String(repeating: "x", count: 40))
-        app.buttons["settings.apiKeySave"].tap()
-        app.buttons["settings.done"].tap()
-        XCTAssertTrue(app.reveal(app.buttons["card.add"].firstMatch, swipes: 8), "saving a key starts sorting; the cards arrive")
-        let after = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ AND label BEGINSWITH %@", "timeline.sorting", "Add a key")).firstMatch
-        XCTAssertFalse(after.exists, "the key line is gone once sorting has a key")
+        XCTAssertTrue(app.buttons["timeline.latestRecording"].waitForExistence(timeout: 5))
+        XCTAssertFalse(sortingLine(app).exists)
+        XCTAssertFalse(app.buttons["card.add"].firstMatch.exists)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["home.start"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["timeline.latestRecording"].exists)
+        XCTAssertFalse(sortingLine(app).exists)
+        XCTAssertFalse(app.buttons["card.add"].firstMatch.exists)
+        app.openSessions()
+        XCTAssertTrue(app.buttons["home.sessionRow"].firstMatch.waitForExistence(timeout: 5))
     }
 }
 
@@ -83,11 +82,15 @@ extension SteadyUITests {
         app.finishSession()
         openSettings(app)
         XCTAssertTrue(app.reveal(app.buttons["settings.export"]))
-        app.buttons["settings.export"].tap()
-        // Under UI testing the file is kept in Documents and no share sheet opens (a test cannot drive one).
         let last = app.staticTexts["settings.lastExport"]
+        XCTAssertFalse(last.exists, "a fresh archive has no export receipt")
+        app.buttons["settings.export"].tap()
+        // UI testing saves directly to Documents, so the test need not drive Files.
         XCTAssertTrue(last.waitForExistence(timeout: 5))
-        XCTAssertTrue(last.label.hasPrefix("Last copy:"), last.label)
+        XCTAssertTrue(last.label.hasPrefix("Last export"), last.label)
+        app.buttons["settings.done"].tap()
+        openSettings(app)
+        XCTAssertTrue(app.reveal(last), "the successful export is still listed after reopening Settings")
     }
 
     @MainActor

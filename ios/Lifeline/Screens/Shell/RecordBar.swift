@@ -45,7 +45,16 @@ struct RecordBar: View {
     private func startButton(label: String, icon: String, iconStyle: Color, textStyle: Color, font: Font, lines: Int) -> some View {
         Button { Task { await home.startSession(kind: .quick) } } label: {
             Label {
-                Text(label).lineLimit(lines).minimumScaleFactor(0.8)
+                ViewThatFits(in: .horizontal) {
+                    if !home.deps.allowsProcessing {
+                        HStack {
+                            Text(label)
+                            Text("Local only").font(.caption).foregroundStyle(.secondary)
+                        }
+                        .fixedSize()
+                    }
+                    Text(label).lineLimit(lines).minimumScaleFactor(0.8)
+                }
             } icon: {
                 Image(systemName: icon).foregroundStyle(iconStyle)
             }
@@ -56,6 +65,8 @@ struct RecordBar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(Text(label))
+        .accessibilityHint(home.deps.allowsProcessing ? "" : "Records on this iPhone only")
     }
 
     private var moreMenu: some View {

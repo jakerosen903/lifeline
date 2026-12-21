@@ -2,6 +2,8 @@
 
 A voice-first app: you tell stories from your life, a timeline fills in, and over time it becomes a replayable autobiography in your own voice. Later, family members' timelines can be shared and fused, memory by memory.
 
+**Local recording beta.** The iOS app saves the original on this phone. Play it after Finish or from Sessions, even without a transcript. Remote AI and automatic sorting are off. See the [beta scope and device checks](docs/specs/2026-12-20-local-beta.md).
+
 New here? Do **First-time setup** below, then read `CONTRIBUTING.md` and `docs/GOOD_FIRST_TASKS.md`. Before you change anything, read `docs/PRINCIPLES.md`. It is the source of truth.
 
 ## First-time setup
@@ -19,7 +21,7 @@ Target: from a fresh clone to the app running in the Simulator in about 15 minut
 
 You do **not** need these to start:
 
-- An Anthropic API key. The scripted mode below runs the whole app without one.
+- An API key. Both iOS modes work without one.
 - An Apple Developer account. You need one only to run on a real iPhone.
 
 <!-- TODO(Jake): confirm the minimum macOS. Package.swift says macOS 26; this Mac runs 27.0. Is 26.x enough for Xcode 27.1? -->
@@ -49,37 +51,33 @@ You do **not** need these to start:
 | | Scripted (`-uiTesting`) | Live (no argument) |
 |---|---|---|
 | Microphone | Not used. A scripted voice "speaks". | Real mic and on-device speech-to-text. |
-| Sorting and the interviewer | Scripted answers, no network | Anthropic API, with your key |
-| API key | A fake key in memory | You paste one in Settings |
+| Story processing | Scripted answers, no network | On-device prompts and optional transcription. No AI calls. |
 | Data | Fresh, empty database on every launch | Kept between launches |
 
-Use scripted mode for copy, layout and flow work. Use live mode only to hear the real interviewer or test real sorting.
+Use scripted mode for copy, layout and flow work. Use live mode for real microphone and playback checks.
 
 Other launch arguments you can add next to `-uiTesting` (see `ios/Lifeline/Dependencies.swift`):
 
-- `-uiTesting-noKey`: act as if no key is saved.
+- `-uiTesting-localOnly` uses the local recording path with a simulated old key. Add `-uiTesting-noKey` to omit the key.
+- `-uiTesting-noTranscript` writes playable audio without scripted words.
 - `-uiTesting-slow`: a new segment every few seconds, not every second.
 - `-uiTesting-speaks`: the app speaks its lines out loud.
 - `-uiTesting-seedGuesses`: seed links that Keep guessed, to try the "Assumed" marks and the "Who is this?" sheet.
 - `-uiTesting-guessesLanding`: with `-uiTesting-seedGuesses`, leave the latest session's landing open at launch.
 - `-uiTesting-contacts <full|limited|notAsked|denied>`: script the contacts and the access to them, so the app never reads your real contacts. With no value, or an unknown one, the access is `notAsked` and a request for it is answered "denied". With `notAsked` named, a request is answered "full".
 
-### Live mode and the API key
+### Live mode in the local beta
 
-- Sorting, duplicate checks and the interviewer call the Anthropic API. Without a key the app still records and transcribes. Moments wait as "sorting" until a key is added.
-- Get a key from <https://console.anthropic.com>. It starts with `sk-ant-`.
-- In the app: the **You** tab → Settings → paste the key → Save. It goes into the device Keychain. It is never in the repo.
-- Never put a key in a file, a commit, a screenshot or a PR. A CI guard blocks keys in the diff.
+An upgrade or restore keeps existing recordings and suggestions. The app retires unsent requests without deleting the words. If a key was saved earlier, you can remove it under **You → Settings → Story processing**. This beta creates no new AI suggestions. The separate developer CLI still supports explicit model experiments.
 
-<!-- TODO(Jake): decide which key Danielle uses for live mode (her own Console account, or a shared dev key with a spend limit) and write it here. -->
-<!-- TODO(Jake): confirm live mode works in the Simulator: mic input through the Mac, and on-device speech (SpeechAnalyzer) model download. If it does not, say "live mode needs a real iPhone". -->
+Use **You → Settings → Save archive to Files** to export a copy. Check the destination before relying on the file. Last export changes only after Files reports a successful save. It does not verify a future restore.
 
 ### Run the tests
 
 - **Kit tests** (all the logic; fast; no Simulator). This is what CI runs on every PR:
   ```bash
   cd ios/LifelineKit
-  swift test
+  swift test --no-parallel
   ```
 - **UI tests** (drive the app in the Simulator; slower): in Xcode, pick the Lifeline scheme and press **⌘U**. Or:
   ```bash
@@ -106,7 +104,7 @@ The five-sections design (`docs/specs/2026-11-15-five-sections.md`) is in progre
 
 ## Stack
 
-iOS native (Swift/SwiftUI). All logic lives in the `ios/LifelineKit` Swift package; the `ios/Lifeline` app target holds the screens. There is no server in V1: the app calls the Anthropic API directly with a key stored in the Keychain. The web viewer is deferred to Phase 3. See `docs/DECISIONS.md`.
+iOS native (Swift/SwiftUI). All logic lives in the `ios/LifelineKit` Swift package; the `ios/Lifeline` app target holds the screens. The local beta has no server and no provider calls. The web viewer is deferred to Phase 3. See `docs/DECISIONS.md`.
 
 ## Layout
 

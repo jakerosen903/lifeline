@@ -569,15 +569,7 @@ public struct CandidateActions: Sendable {
     /// The owner answered: the range is confirmed, the anchor behind the question is settled,
     /// any open question about this memory closes, and the resolver places whatever follows.
     public func answer(_ question: RelativeQuestion, with choice: RelativeQuestion.Choice) throws {
-        guard let memory = try store.memories.fetch(question.memoryID) else { return }
-        let span = try store.memories.spans(of: memory.id).first
-        let ref = MemoryRef(id: memory.id, title: memory.title, range: memory.range,
-                            primarySpan: MemoryRef.Span(segmentID: span?.segmentID ?? SegmentID(rawValue: ""), startMs: span?.startMs ?? 0, endMs: span?.endMs ?? 0), kind: memory.kind)
-        try store.memories.updateRange(memory.id, RelativeQuestions.apply(choice, to: ref))
-        if let anchorID = question.anchorID, var anchor = try store.memories.anchors(of: memory.id).first(where: { $0.id == anchorID }) {
-            anchor.resolved = true
-            try store.memories.update(anchor)
-        }
+        guard try store.memories.answer(question, with: choice) else { return }
         // The runner refreshes the open questions from what is still unplaced.
         _ = try ResolverRunner(store: store).run()
     }

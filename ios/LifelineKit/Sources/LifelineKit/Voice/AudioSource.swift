@@ -15,6 +15,19 @@ public struct AudioChunk: @unchecked Sendable {
     }
 
     public var range: MsRange { MsRange(start: startMs, end: startMs + durationMs) }
+
+    /// A separate PCM buffer for the speech queue. Never hand the borrowed tap buffer to a later task.
+    func ownedCopy() -> AudioChunk? {
+        guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return nil }
+        copy.frameLength = buffer.frameLength
+        let source = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
+        let target = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
+        for (from, to) in zip(source, target) {
+            guard let src = from.mData, let dst = to.mData, from.mDataByteSize <= to.mDataByteSize else { return nil }
+            dst.copyMemory(from: src, byteCount: Int(from.mDataByteSize))
+        }
+        return AudioChunk(buffer: copy, startMs: startMs, durationMs: durationMs, levelDb: levelDb)
+    }
 }
 
 public enum AudioSourceEvent: Sendable {

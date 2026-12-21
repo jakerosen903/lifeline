@@ -56,10 +56,11 @@ For a copy-only or markdown-only PR, "What changes", "Principles" and a before/a
 ### What gets reviewed, and by whom
 
 - **Jake reviews and merges every PR.** Do not merge your own.
-- **Tests must be green.** CI runs three checks on every non-draft PR:
+- **Tests must be green.** CI runs four checks on every non-draft PR:
   1. **Guards**: block risky things such as a key in the diff, a real phone number or email in a test fixture, or a new network host.
-  2. **Kit tests**: `swift test` on a Mac runner.
-  3. **Claude review**: posts one summary comment with a verdict (✅ / 🟡 / 🛑) and inline comments. Read it and fix what it flags, or reply to say why not.
+  2. **Kit tests** run `swift test --no-parallel` on a Mac runner.
+  3. **Simulator** builds the app and exercises local playback without a transcript.
+  4. **Claude review**: posts one summary comment with a verdict (✅ / 🟡 / 🛑) and inline comments. Read it and fix what it flags, or reply to say why not.
 - **Design-doc changes** (`docs/PRINCIPLES.md`, `docs/specs/`, `docs/design/`) are redlined together with Jake. Open the PR early as a draft and talk it through. Do not treat them as a solo edit.
 - You can ask the GitHub bot a question on any PR or issue by writing `@claude` in a comment.
 
@@ -75,7 +76,7 @@ The ledgers in `.superpowers/sdd/` are **tracked** (`progress.md` and `rulings.m
 
 | Kind | Folder | Framework | How to run |
 |---|---|---|---|
-| Kit tests (logic) | `ios/LifelineKit/Tests/LifelineKitTests/` | Swift Testing (`@Test`, `#expect`) | `cd ios/LifelineKit && swift test` |
+| Kit tests (logic) | `ios/LifelineKit/Tests/LifelineKitTests/` | Swift Testing (`@Test`, `#expect`) | `cd ios/LifelineKit && swift test --no-parallel` |
 | UI tests (the app) | `ios/LifelineUITests/` | XCTest (`XCTestCase`) | Xcode ⌘U on the Lifeline scheme, or one class with `-only-testing` (see `README.md`) |
 
 Test data is invented. Never use a real person's name, number, email or story in a test or fixture. Fixtures live in `ios/LifelineKit/Tests/Fixtures/`.
@@ -166,7 +167,7 @@ Do not edit or delete an old entry. To change a closed decision, add a new entry
 - **No advice.** Never land content (openers, prompts, copy) that gives medical, legal, financial or therapeutic advice. The app listens; it does not counsel. Principle 1.
 - **Hard chapters are doors, not destinations** (Principle 6). An opener may offer loss or illness once, lightly, with a way out ("if you want to tell it"). It never pushes.
 - **Serious disclosures get fixed words.** Do not write, edit or improvise crisis responses. They live in `Arc/FixedResponses/` and change only with Jake.
-- **Never commit secrets.** No API keys, tokens or passwords in any file, commit, screenshot or PR. Your key goes in the app's Settings, where it is stored in the Keychain. `ios/Config/Local.xcconfig` is gitignored; keep it that way.
+- **Never commit secrets.** No API keys, tokens or passwords in any file, commit, screenshot or PR. The local iOS beta needs no key. `ios/Config/Local.xcconfig` is gitignored; keep it that way.
 - **No real people's data.** Sample stories, names and recordings in tests, designs and PRs are invented.
 - **Permissions get clear, honest copy.** When the app asks for the mic or speech recognition, the words say what it does and where the data goes ("on this device"). Never request a permission without a reason the person can read first.
 - **Data stays on the device.** Do not add analytics, logging of what a person says, or a new network call. A CI guard blocks new hosts.

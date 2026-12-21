@@ -50,6 +50,8 @@ final class SessionViewModel: Identifiable {
     private var queue: ExtractionQueue?
     /// Everything the interviewer loop hears, in order. Finished when the session ends.
     private var interviewer: AsyncStream<InterviewerInput>.Continuation?
+    private var pendingInputs: AsyncStream<InterviewerInput>?
+    private var captureStart: ContinuousClock.Instant?
     private var observation: Task<Void, Never>?
     private var cardObservation: Task<Void, Never>?
     private var ticker: Task<Void, Never>?
@@ -92,12 +94,27 @@ final class SessionViewModel: Identifiable {
         let chosen = opening.alternates.remove(at: index)
         opening.alternates.insert(opening.main, at: index)
         opening.main = chosen
-        if let id = state.sessionID { try? deps.promptLog.record(promptID: chosen.logID, session: id) }
+        if let id = state.sessionID, state.startedAt != nil { try? deps.promptLog.record(promptID: chosen.logID, session: id) }
     }
 
     var startedAt: Date { state.startedAt ?? .now }
-    /// True until start() has created the recorder; Finish is disabled meanwhile.
-    var recorderNotStarted: Bool { recorder == nil }
+    var recordingLabel: String {
+        if startError != nil { return "Recording stopped" }
+        if isStopping { return "Saving recording…" }
+        switch state.capturePhase {
+        case .preparing: return "Preparing microphone…"
+        case .recording: return state.transcriptionState == .unavailable ? "Recording · Transcription unavailable" : "Recording"
+        case .paused: return "Paused"
+        case .interrupted: return "Interrupted · Recording paused"
+        case .saving: return "Saving recording…"
+        case .saved(.complete): return "Recording saved"
+        case .saved(.partial): return "Only part of this recording was saved"
+        case .failed: return "Recording stopped"
+        }
+    }
+    var isRecording: Bool { state.capturePhase == .recording && !isStopping && startError == nil }
+    var canCancel: Bool { state.startedAt == nil && !isStopping && startError == nil }
+    var canFinish: Bool { !isStopping && state.startedAt != nil && (isRecording || isPaused) }
     var visibleCards: [Card] { cardQueue.cards }
     /// The newest thing the interviewer said, for the Listen view. The opening is the prompt already.
     var latestTurn: InterviewerTurn? { state.turns.last { $0.kind != .opening } }
@@ -106,12 +123,13 @@ final class SessionViewModel: Identifiable {
     var transcript: [TranscriptItem] {
         TranscriptItem.merge(segments: state.segments, turns: state.turns.filter { $0.kind != .opening })
     }
-    var isPaused: Bool { state.isPaused }
+    var isPaused: Bool { state.isPaused || state.isInterrupted }
 
-    /// Errors first, then an interruption, then the download hint, then extraction: a stuck hint must not hide a failure.
+    /// The recording label owns interruptions and unavailable speech. Never leave a stale download hint.
     var statusLine: String? {
+        if startError != nil { return nil }
         if let error = state.error ?? stopError ?? cards.error { return error }
-        if state.isInterrupted { return "Paused by another app" }
+        if state.transcriptionState == .unavailable { return nil }
         if transcriberStatus == .needsDownload { return "Getting the speech model ready…" }
         if transcriberStatus == .unsupportedLocale { return "On-device transcription is not available for your language." }
         return extractionStatus
@@ -132,31 +150,25 @@ final class SessionViewModel: Identifiable {
         self.recorder = recorder
         self.queue = queue
         // Off: no loop reads the stream, so it is finished now and every yield to it is dropped.
-        if speaks { self.interviewer = interviewer } else { interviewer.finish() }
+        if speaks {
+            self.interviewer = interviewer
+            pendingInputs = inputs
+        } else { interviewer.finish() }
         observation = Task { [weak self] in
             await withTaskGroup(of: Void.self) { group in
                 group.addTask { for await s in recorder.states { await self?.apply(s) } }
                 group.addTask { for await status in statuses { await self?.apply(status) } }
             }
         }
-        cardObservation = Task { [weak self] in
-            for await event in queue.events { await self?.apply(event) }
+        if let queue {
+            cardObservation = Task { [weak self] in
+                for await event in queue.events { self?.apply(event) }
+            }
         }
         do {
-            let captureStart = ContinuousClock.now
             // Rule: a session with a photo started from it; one with a subject, on a page; none, on a tab.
             try await recorder.start(id: sessionID, kind: kind, subject: subject?.entityID, subjectPhoto: photo?.id,
                                      startedFrom: photo != nil ? .photo : (subject == nil ? .tab : .page))
-            if speaks { startInterviewer(inputs: inputs, recorder: recorder, session: sessionID, captureStart: captureStart) }
-            arc = SessionArc(kind: kind, config: deps.arcConfig, startedAt: startedAt)
-            persistLog()
-            try? deps.promptLog.record(promptID: opening.main.logID, session: sessionID)
-            ticker = Task { [weak self] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(1))
-                    await self?.tick()
-                }
-            }
         } catch {
             startError = "Could not start recording: \(error.localizedDescription)"
             observation?.cancel()
@@ -167,10 +179,31 @@ final class SessionViewModel: Identifiable {
         }
     }
 
+    /// Start the clock on the first confirmed write, and the voice only when it can hear an interruption.
+    private func startWhenReady() {
+        guard !isStopping, state.capturePhase == .recording, let sessionID = state.sessionID, let recorder else { return }
+        if captureStart == nil {
+            captureStart = .now
+            arc = SessionArc(kind: kind, config: deps.arcConfig, startedAt: startedAt)
+            persistLog()
+            try? deps.promptLog.record(promptID: opening.main.logID, session: sessionID)
+            ticker = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1))
+                    self?.tick()
+                }
+            }
+        }
+        if state.canSpeak, let inputs = pendingInputs, let captureStart {
+            pendingInputs = nil
+            startInterviewer(inputs: inputs, recorder: recorder, session: sessionID, captureStart: captureStart)
+        }
+    }
+
     /// The loop hears the session's inputs in order, and the Quiet control follows its state.
     private func startInterviewer(inputs: AsyncStream<InterviewerInput>, recorder: SessionRecorder, session: SessionID,
                                   captureStart: ContinuousClock.Instant) {
-        // No key: no calls, so only the opening and the arc's answers are spoken.
+        // Without a service only the opening and the arc's fixed answers can be spoken.
         let loop = InterviewerLoop(kind: kind, config: deps.arcConfig,
                                    service: deps.interviewer,
                                    context: deps.makeInterviewerContext(for: session, snapshot: snapshot),
@@ -195,30 +228,37 @@ final class SessionViewModel: Identifiable {
     }
 
     /// Finish: stops capture, writes the row, returns at once. Sorting carries on behind the landing.
-    func finish() async {
+    func finish(cancelIfEmpty: Bool = false) async {
         guard let recorder, !isStopping else { return }
         isStopping = true
-        apply(arc.apply(.finish, now: .now))
+        if captureStart != nil { apply(arc.apply(.finish, now: .now)) }
         ticker?.cancel()
         quietTimer?.cancel()
         interviewerObservation?.cancel()
         interviewerRuns = false
-        do { try await recorder.stop() } catch { stopError = error.localizedDescription }
+        do { try await recorder.stop(cancelIfEmpty: cancelIfEmpty) }
+        catch {
+            startError = "We couldn’t verify this recording. Close this screen and reopen Lifeline to check for recoverable audio."
+        }
         // The loop heard `ended` with the effect above; no voice event follows the stop.
         interviewer?.finish()
-        persistLog()
+        if captureStart != nil { persistLog() }
         await queue?.finish()
         observation?.cancel()
-        landed = true
+        cardObservation?.cancel()
+        state = await recorder.state
+        landed = startError == nil
     }
 
     func pause() async {
         guard let recorder else { return }
+        stopError = nil
         do { try await recorder.pause() } catch { stopError = error.localizedDescription }
     }
 
     func resume() async {
         guard let recorder else { return }
+        stopError = nil
         do { try await recorder.resume() } catch { stopError = error.localizedDescription }
     }
 
@@ -324,7 +364,7 @@ final class SessionViewModel: Identifiable {
         quietTimer = Task { [weak self] in
             try? await Task.sleep(for: wait)
             guard !Task.isCancelled else { return }
-            await self?.offerNextPrompt()
+            self?.offerNextPrompt()
         }
     }
 
@@ -342,6 +382,17 @@ final class SessionViewModel: Identifiable {
     private func apply(_ s: RecorderState) {
         let wasSpeaking = state.isSpeaking
         state = s
+        if s.capturePhase == .failed, s.error != nil, !isStopping {
+            Task { await finish() }
+        }
+        if s.transcriptionState == .unavailable {
+            pendingInputs = nil
+            interviewer?.finish()
+            interviewer = nil
+            interviewerObservation?.cancel()
+            interviewerRuns = false
+        }
+        startWhenReady()
         if s.isSpeaking, !wasSpeaking { quietTimer?.cancel() }
         if s.segments.count > segmentsSeen {
             segmentsSeen = s.segments.count
@@ -355,7 +406,7 @@ final class SessionViewModel: Identifiable {
         switch event {
         case .failed(_, let error):
             switch error {
-            case .noKey: extractionStatus = "Add a key in Settings to sort what you say"
+            case .noKey: extractionStatus = nil
             case .unauthorized: extractionStatus = "The key in Settings was not accepted"
             case .network, .server, .rateLimited: extractionStatus = "Not sorting right now"
             default: break

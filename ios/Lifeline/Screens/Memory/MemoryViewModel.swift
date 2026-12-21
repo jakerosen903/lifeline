@@ -90,7 +90,8 @@ final class MemoryViewModel {
     private func firstQuestion() throws -> RelativeQuestion? {
         let store = deps.extractionStore
         let anchors = try store.memories.allAnchors()
-        let all = try store.memories.allMemories()
+        let all = try store.memories.memoriesForDateQuestions()
+        guard let memory = all.first(where: { $0.id == self.memory.id }) else { return nil }
         func ref(_ m: Memory) throws -> MemoryRef {
             let s = try store.memories.spans(of: m.id).first
             return MemoryRef(id: m.id, title: m.title, range: m.range,

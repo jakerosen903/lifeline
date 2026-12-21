@@ -147,7 +147,6 @@ public struct CandidateRepository: Sendable {
         }
     }
 
-    /// Every pending candidate of a session: segment index first, then ordinal.
     /// Every candidate row of the session, whatever its status, in session order.
     public func candidates(in session: SessionID) throws -> [Candidate] {
         try db.writer.read { db in
@@ -157,6 +156,31 @@ public struct CandidateRepository: Sendable {
                 where segment.session_id = ?
                 order by segment."index", candidate.ordinal
                 """, arguments: [session.rawValue])
+        }
+    }
+
+    /// A single read for the timeline. The detail screen can still review a hidden session.
+    public func visiblePending() throws -> [Candidate] {
+        try db.writer.read { db in
+            try Candidate.fetchAll(db, sql: """
+                SELECT c.* FROM candidate c
+                JOIN segment g ON g.id = c.segment_id
+                JOIN session s ON s.id = g.session_id
+                WHERE s.hidden_from_timeline = 0 AND c.status = 'pending'
+                ORDER BY s.started_at DESC, s.id, g."index", c.ordinal
+                """)
+        }
+    }
+
+    /// A follow-up can point to an earlier memory outside its own segment.
+    public func visibleCandidate(_ id: CandidateID) throws -> Candidate? {
+        try db.writer.read { db in
+            try Candidate.fetchOne(db, sql: """
+                SELECT c.* FROM candidate c
+                JOIN segment g ON g.id = c.segment_id
+                JOIN session s ON s.id = g.session_id
+                WHERE c.id = ? AND s.hidden_from_timeline = 0
+                """, arguments: [id.rawValue])
         }
     }
 
@@ -190,12 +214,13 @@ public struct CandidateRepository: Sendable {
     /// (D25). Within that, by segment index and ordinal. Waiting and kept rows count. A dismissed row does not, and
     /// neither does a continuation row (its "continues" marker): its people join the earlier card. A mention gives its
     /// text as the said name and no person id.
-    public func handlePeople(inSession session: SessionID, except segment: SegmentID) throws -> [PersonOut] {
+    public func handlePeople(inSession session: SessionID, except segment: SegmentID,
+                             excluding excluded: Set<SegmentID> = []) throws -> [PersonOut] {
         let rows = try db.writer.read { db in
             try Candidate.fetchAll(db, sql: """
                 select candidate.* from candidate
                 join segment on segment.id = candidate.segment_id
-                where segment.session_id = ? and candidate.status in ('pending', 'accepted')
+                where segment.session_id = ? and segment.status <> 'localOnly' and candidate.status in ('pending', 'accepted')
                   and ((candidate.kind = 'memory' and candidate.rejection is null) or candidate.kind = 'person')
                   and segment."index" <> (select "index" from segment where id = ? and session_id = ?)
                 order by segment."index", candidate.ordinal
@@ -203,6 +228,7 @@ public struct CandidateRepository: Sendable {
         }
         var cardPeople: [PersonOut] = []
         let said: [PersonOut] = rows.flatMap { row -> [PersonOut] in
+            guard !excluded.contains(row.segmentID) else { return [] }
             if let memory = CandidatePayload.memory(row) {
                 cardPeople += memory.handlePeople
                 return memory.handlePeople

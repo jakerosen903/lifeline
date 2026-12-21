@@ -14,6 +14,10 @@ struct SessionDetailScreen: View {
 
     var body: some View {
         List {
+            RecordingPlayerRow(session: viewModel.session, hasTranscript: !viewModel.segments.isEmpty,
+                               player: viewModel.player, deps: viewModel.deps)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
             if viewModel.photoCard.card != nil {
                 PhotoCard(viewModel: viewModel.photoCard, cache: viewModel.deps.photoImages)
                     .listRowBackground(Color.clear)
@@ -65,11 +69,6 @@ struct SessionDetailScreen: View {
                 }
             }
             Section(viewModel.memories.isEmpty && viewModel.waiting.isEmpty ? "" : "Moments") {
-                if viewModel.segments.isEmpty {
-                    ContentUnavailableView("Nothing was said", systemImage: "waveform.slash",
-                                           description: Text("This session has no transcribed moments."))
-                        .listRowBackground(Color.clear)
-                }
                 ForEach(viewModel.transcript) { item in
                     switch item {
                     case .segment(let segment): segmentRow(segment)

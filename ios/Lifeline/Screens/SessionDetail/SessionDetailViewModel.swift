@@ -97,11 +97,11 @@ final class SessionDetailViewModel {
     /// A checked entity or person chip, tapped again: its page.
     func open(_ followUp: Card) { openedEntity = flow.page(for: followUp) }
 
-    func isPlaying(_ segment: Segment) -> Bool { player.playingRange == segment.range && player.isPlaying }
+    func isPlaying(_ segment: Segment) -> Bool { !player.isPlayingRecording && player.playingRange == segment.range && player.isPlaying }
 
     /// Tap plays the segment's own span; a second tap on the same segment stops.
     func toggle(_ segment: Segment) {
-        if player.playingRange == segment.range {
+        if isPlaying(segment) {
             player.stop()
             return
         }
@@ -114,5 +114,5 @@ final class SessionDetailViewModel {
         }
     }
 
-    func stop() { player.stop() }
+    func stop() { player.stop(); cards.pairPlayer.stop() }
 }

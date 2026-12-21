@@ -1,7 +1,7 @@
 import LifelineKit
 import SwiftUI
 
-/// "Your recording is saved." A few moments from today, playable; Done for now is the default.
+/// Finish lets the person hear the original and leave without reviewing any moments.
 struct LandingScreen: View {
     let viewModel: LandingViewModel
     /// Called once with whether the person chose "Tell another".
@@ -20,7 +20,9 @@ struct LandingScreen: View {
                         .tint(Theme.oliveText)
                         .accessibilityIdentifier("landing.crisisLine")
                     }
-                    Text(viewModel.headline).titleStyle().accessibilityIdentifier("landing.headline")
+                    RecordingPlayerRow(session: viewModel.session, hasTranscript: viewModel.hasTranscript,
+                                       player: viewModel.player, deps: viewModel.deps, landingHeadline: viewModel.headline)
+                    PhotoCard(viewModel: viewModel.photoCard, cache: viewModel.deps.photoImages)
                     if let guesses = viewModel.guesses {
                         Text(guesses).font(.subheadline).foregroundStyle(Theme.secondaryText)
                             .accessibilityIdentifier("landing.guesses")
@@ -44,7 +46,6 @@ struct LandingScreen: View {
                             .font(.footnote).foregroundStyle(Theme.ochreText)
                             .accessibilityIdentifier("landing.stillSorting")
                     }
-                    PhotoCard(viewModel: viewModel.photoCard, cache: viewModel.deps.photoImages)
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Before you go").font(.caption.weight(.semibold)).foregroundStyle(Theme.oliveText)
                         Text(viewModel.closingLine)
@@ -71,6 +72,13 @@ struct LandingScreen: View {
             .linenBackground()
             .photoErrorSlot(viewModel.photoCard.error)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { viewModel.doneForNow() }
+                        .tint(Theme.olive)
+                        .accessibilityIdentifier("landing.done")
+                }
+            }
             .navigationDestination(isPresented: Binding(get: { reviewing }, set: { reviewing = $0 })) {
                 SessionDetailScreen(session: viewModel.session, deps: viewModel.deps)
             }
@@ -101,8 +109,10 @@ struct LandingScreen: View {
                 Image(systemName: viewModel.isPlaying(row) ? "stop.circle.fill" : "play.circle.fill")
                     .font(.title)
                     .foregroundStyle(Theme.olive)
+                    .frame(minWidth: 44, minHeight: 44)
             }
             .buttonStyle(.borderless)
+            .accessibilityLabel(viewModel.isPlaying(row) ? "Stop playing \(row.title)" : "Play \(row.title)")
             .accessibilityIdentifier("landing.play")
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
@@ -132,16 +142,15 @@ struct LandingScreen: View {
                 }
                 .accessibilityIdentifier("landing.tellAnother")
             }
-            Button { viewModel.doneForNow() } label: {
-                Text("Done for now").font(.headline).frame(maxWidth: .infinity).padding()
-                    .background(RoundedRectangle(cornerRadius: 16).fill(viewModel.isFirst && !viewModel.heavy ? Theme.sand : Theme.olive))
-                    .foregroundStyle(viewModel.isFirst && !viewModel.heavy ? Theme.ink : .white)
-            }
-            .accessibilityIdentifier("landing.done")
-            Button("Review these moments") { reviewing = true }
+            if viewModel.hasTranscript {
+                Button(viewModel.rows.isEmpty ? "View transcript" : "Review these moments") {
+                    viewModel.player.stop()
+                    reviewing = true
+                }
                 .buttonStyle(.bordered)
                 .tint(Theme.oliveOnFill)
                 .accessibilityIdentifier("landing.review")
+            }
             HStack(spacing: 20) {
                 Button("Hide today from the timeline") { viewModel.hideToday() }
                     .buttonStyle(.borderless)

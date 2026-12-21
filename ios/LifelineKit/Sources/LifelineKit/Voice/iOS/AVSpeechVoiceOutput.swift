@@ -40,19 +40,39 @@ public final class AVSpeechVoiceOutput: VoiceOutput, @unchecked Sendable {
     }
 
     private let source: AVAudioEngineSource
-    private let voice: AVSpeechSynthesisVoice?
+    // iOS can wait indefinitely for its voice catalog. Never perform that lookup during
+    // capture or on the main thread. An opening stays on screen if its voice isn't ready.
+    private static let catalog = DispatchQueue(label: "lifeline.voice-catalog", qos: .utility)
+    private static let selectedVoice = Mutex<AVSpeechSynthesisVoice?>(nil)
     private let state = Mutex(State())
 
     public init(source: AVAudioEngineSource) {
         self.source = source
-        voice = Self.bestVoice()
+    }
+
+    public static func prepareVoice(completion: @escaping @Sendable (_ compact: Bool) -> Void = { _ in }) {
+        catalog.async {
+            let voices = installedVoices()
+            let best = VoicePicker.best(voices)
+            let voice = best.flatMap { AVSpeechSynthesisVoice(identifier: $0.identifier) }
+                ?? AVSpeechSynthesisVoice(language: "en-US")
+            selectedVoice.withLock { $0 = voice }
+            completion(VoicePicker.onlyCompact(voices))
+        }
     }
 
     public func play(_ text: String) -> AsyncStream<PlaybackEvent> {
         let (stream, continuation) = AsyncStream<PlaybackEvent>.makeStream()
-        let synthesizer = AVSpeechSynthesizer()
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = voice
+        guard Self.selectedVoice.withLock({ voice in
+            guard let voice else { return false }
+            utterance.voice = voice
+            return true
+        }) else {
+            continuation.finish()
+            return stream
+        }
+        let synthesizer = AVSpeechSynthesizer()
         let (token, previous) = state.withLock { state -> (Int, AVSpeechSynthesizer?) in
             // One turn at a time: the one before is cut before any of this turn's audio is scheduled.
             let previous = state.current.map { cut($0) }
@@ -211,12 +231,6 @@ public final class AVSpeechVoiceOutput: VoiceOutput, @unchecked Sendable {
         AVSpeechSynthesisVoice.speechVoices().map { voice in
             VoiceInfo(identifier: voice.identifier, language: voice.language, quality: quality(voice.quality))
         }
-    }
-
-    /// The best installed English voice (`VoicePicker`); nil lets the system choose.
-    private static func bestVoice() -> AVSpeechSynthesisVoice? {
-        guard let best = VoicePicker.best(installedVoices()) else { return AVSpeechSynthesisVoice(language: "en-US") }
-        return AVSpeechSynthesisVoice(identifier: best.identifier)
     }
 
     private static func quality(_ quality: AVSpeechSynthesisVoiceQuality) -> VoiceInfo.Quality {

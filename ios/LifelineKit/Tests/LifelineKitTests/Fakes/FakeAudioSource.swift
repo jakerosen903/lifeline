@@ -7,9 +7,17 @@ final class FakeAudioSource: AudioSource, @unchecked Sendable {
     private let continuation: AsyncStream<AudioSourceEvent>.Continuation
     private(set) var stopped = false
 
-    init() { (stream, continuation) = AsyncStream.makeStream() }
+    private let startup: @Sendable () async throws -> Void
 
-    func start() async throws -> AsyncStream<AudioSourceEvent> { stream }
+    init(startup: @escaping @Sendable () async throws -> Void = {}) {
+        self.startup = startup
+        (stream, continuation) = AsyncStream.makeStream()
+    }
+
+    func start() async throws -> AsyncStream<AudioSourceEvent> {
+        try await startup()
+        return stream
+    }
     func stop() async { stopped = true; continuation.finish() }
     private(set) var paused = false
     func pause() async { paused = true }

@@ -6,7 +6,7 @@ import Testing
 private func makeRecorder(voice: FakeVoiceSession, repo: SessionRepository, db: AppDatabase) -> SessionRecorder {
     SessionRecorder(voice: voice, sessions: repo, turns: InterviewerTurnRepository(db),
                     audioURL: { URL(fileURLWithPath: "/tmp/\($0.rawValue).m4a") },
-                    now: { Date(timeIntervalSince1970: 1_000) })
+                    now: { Date(timeIntervalSince1970: 1_000) }, verify: { _ in 4_000 })
 }
 
 private func waitUntil(_ cond: @escaping () async -> Bool, timeoutMs: Int = 2_000) async {
@@ -74,7 +74,7 @@ private func waitUntil(_ cond: @escaping () async -> Bool, timeoutMs: Int = 2_00
     await waitUntil { (try? repo.segments(in: id).count) == 2 }
     let segs = try repo.segments(in: id)
     #expect(segs.map(\.index) == [0, 1])
-    #expect(segs[0].text == "the blue door" && segs[0].range == MsRange(start: 0, end: 4_000) && segs[0].status == .pending)
+    #expect(segs[0].text == "the blue door" && segs[0].range == MsRange(start: 0, end: 4_000) && segs[0].status == .localOnly)
     let stored = try repo.words(in: segs[0].id)
     #expect(stored.map(\.text) == ["the", "blue", "door"])
     #expect(stored.map(\.startMs) == [0, 300, 700])
@@ -152,15 +152,16 @@ private func waitUntil(_ cond: @escaping () async -> Bool, timeoutMs: Int = 2_00
     let db = try AppDatabase.inMemory(); let repo = SessionRepository(db)
     try repo.insert(Session(id: .init(), startedAt: .now, endedAt: nil, audioPath: "a.m4a", stageLog: "[]", landingChoiceMade: false))
     try repo.insert(Session(id: .init(), startedAt: .now, endedAt: .now, audioPath: "b.m4a", stageLog: "[]", landingChoiceMade: false))
-    #expect(try SessionRecorder.recoverUnfinishedSessions(repo).isEmpty, "no words: nothing to resume")
+    #expect(try SessionRecorder.recoverUnfinishedSessions(repo).map(\.audioPath) == ["a.m4a"])
     #expect(try repo.unfinishedSessions().isEmpty)
     #expect(try SessionRecorder.recoverUnfinishedSessions(repo).isEmpty)
+    #expect(try repo.unlandedSessions().count == 2, "both recordings await a choice even without a transcript")
 }
 
 @Test func storedSegmentsReachTheHookInOrder() async throws {
     let db = try AppDatabase.inMemory(); let repo = SessionRepository(db); let voice = FakeVoiceSession()
     let seen = LogCollector()
-    let rec = SessionRecorder(voice: voice, sessions: repo, turns: InterviewerTurnRepository(db), audioURL: { URL(fileURLWithPath: "/tmp/\($0.rawValue).m4a") },
+    let rec = SessionRecorder(voice: voice, sessions: repo, turns: InterviewerTurnRepository(db), audioURL: { URL(fileURLWithPath: "/tmp/\($0.rawValue).m4a") }, verify: { _ in 4_000 },
                               hooks: .init(onSegmentStored: { seen.append($0.rawValue) }))
     let id = try await rec.start()
     await voice.emit(.segmentClosed(SegmentTranscript(range: MsRange(start: 0, end: 4_000), text: "one", words: [w("one", 0, 300)])))
@@ -175,7 +176,7 @@ private func waitUntil(_ cond: @escaping () async -> Bool, timeoutMs: Int = 2_00
     let db = try AppDatabase.inMemory(); let repo = SessionRepository(db); let voice = FakeVoiceSession()
     let seen = LogCollector()
     let rec = SessionRecorder(voice: voice, sessions: repo, turns: InterviewerTurnRepository(db), audioURL: { URL(fileURLWithPath: "/tmp/\($0.rawValue).m4a") },
-                              now: { Date(timeIntervalSince1970: 1_000) },
+                              now: { Date(timeIntervalSince1970: 1_000) }, verify: { _ in 4_000 },
                               hooks: .init(onStopped: { seen.append((try? repo.listSessions().first?.endedAt) == nil ? "open" : "ended") }))
     try await rec.start()
     try await rec.stop()
@@ -190,7 +191,7 @@ private func waitUntil(_ cond: @escaping () async -> Bool, timeoutMs: Int = 2_00
     // The hook's "sorting" waits on a gate the test holds; it cannot finish until the test opens it,
     // so the order is what is asserted, never the clock.
     let (gate, open) = AsyncStream<Void>.makeStream()
-    let rec = SessionRecorder(voice: voice, sessions: repo, turns: InterviewerTurnRepository(db), audioURL: { URL(fileURLWithPath: "/tmp/\($0.rawValue).m4a") },
+    let rec = SessionRecorder(voice: voice, sessions: repo, turns: InterviewerTurnRepository(db), audioURL: { URL(fileURLWithPath: "/tmp/\($0.rawValue).m4a") }, verify: { _ in 4_000 },
                               hooks: .init(onStopped: { Task { for await _ in gate { break }; finished.append("sorted") } }))
     let id = try await rec.start()
     try await rec.stop()
@@ -201,23 +202,49 @@ private func waitUntil(_ cond: @escaping () async -> Bool, timeoutMs: Int = 2_00
     #expect(finished.all == ["sorted"], "the background sorting finished once the gate opened")
 }
 
-@Test func recoverLeavesUnlandedSessionsWithSegmentsOpen() async throws {
+@Test func recoveryKeepsRecordingsWithAndWithoutSegments() throws {
     let db = try AppDatabase.inMemory(); let repo = SessionRepository(db)
     let (withWords, _) = try StoreFixtures.session(in: repo, segments: ["the garden had a pomegranate tree"])
     var crashed = try #require(try repo.fetch(withWords)); crashed.endedAt = nil; try repo.update(crashed)
     let empty = Session(id: .init(), startedAt: .now, endedAt: nil, audioPath: "e.m4a", stageLog: "[]", landingChoiceMade: false)
     try repo.insert(empty)
+    let start = Date(timeIntervalSince1970: 1_000)
+    let arc = SessionArc(kind: .quick, config: .default, startedAt: start)
+    try repo.updateStageLog(empty.id, try SessionArc.encode(arc.log))
+    let prompts = PromptLogRepository(db)
+    try prompts.record(promptID: "photo", session: empty.id, at: start)
     let resume = try SessionRecorder.recoverUnfinishedSessions(repo, now: Date(timeIntervalSince1970: 2_000))
-    #expect(resume.map(\.id) == [withWords], "a session with words is resumed to the landing, not closed")
+    #expect(Set(resume.map(\.id)) == Set([withWords, empty.id]))
     #expect(try repo.fetch(withWords)?.endedAt != nil, "its recording has ended, though")
     #expect(try repo.fetch(withWords)?.landingChoiceMade == false)
-    let closed = try #require(try repo.fetch(empty.id))
-    #expect(closed.endedAt != nil && closed.landingChoiceMade, "an empty session is closed quietly")
+    let interrupted = try #require(try repo.fetch(empty.id))
+    #expect(interrupted.endedAt != nil && !interrupted.landingChoiceMade)
+    #expect(try SessionArc.decode(interrupted.stageLog).map(\.reason) == ["started", "crash"])
+    #expect(try prompts.lastUsed()["photo"] == start)
+    try repo.recordRecoveredDuration(0, for: empty.id)
+    #expect(try repo.fetch(empty.id)?.audioOutcome == nil)
+    try repo.recordRecoveredDuration(4_900, for: empty.id)
+    #expect(try repo.fetch(empty.id)?.audioOutcome == .partial)
+    #expect(try repo.fetch(empty.id)?.verifiedDurationMs == 4_900)
+}
+
+@Test func fullRecordingWithoutWordsSurvivesRelaunchAndRespectsHide() throws {
+    let db = try AppDatabase.inMemory(); let repo = SessionRepository(db)
+    let (id, _) = try StoreFixtures.session(in: repo, segments: [])
+    #expect(try repo.unlandedSessions().isEmpty, "a live recording cannot open a landing")
+    try repo.markEnded(id, at: .now, audioOutcome: .complete, durationMs: 8_100, transcriptionUnavailable: true)
+    try repo.recordRecoveredDuration(4_000, for: id)
+    let unlanded = try #require(try repo.unlandedSessions().first)
+    #expect(unlanded.verifiedDurationMs == 8_100 && unlanded.audioOutcome == .complete)
+    try repo.setHidden(id, true)
+    #expect(try repo.unlandedSessions().isEmpty, "a kill between Hide and Done must not reopen the recording")
+    #expect(try repo.listSessions().map(\.id) == [id], "the owner still has the original in Sessions")
 }
 
 @Test func markLandedAndUnlandedSessions() throws {
     let db = try AppDatabase.inMemory(); let repo = SessionRepository(db)
     let (a, _) = try StoreFixtures.session(in: repo)
+    try repo.markEnded(a, at: .now)
     #expect(try repo.unlandedSessions().map(\.id) == [a])
     try repo.markLanded(a)
     #expect(try repo.unlandedSessions().isEmpty)
@@ -228,6 +255,9 @@ private func waitUntil(_ cond: @escaping () async -> Bool, timeoutMs: Int = 2_00
     let db = try AppDatabase.inMemory(); let repo = SessionRepository(db); let voice = FakeVoiceSession()
     let rec = makeRecorder(voice: voice, repo: repo, db: db)
     _ = try await rec.start()
+    await voice.emit(.firstWrite(throughMs: 100))
+    await voice.emit(.transcriptionReady)
+    await waitUntil { await rec.state.canSpeak }
     try await rec.pause()
     #expect(await voice.pauseCalls == 1)
     await waitUntil { await rec.state.isPaused }
@@ -252,7 +282,7 @@ private func waitUntil(_ cond: @escaping () async -> Bool, timeoutMs: Int = 2_00
     let src = FakeAudioSource(), tr = FakeTranscriber(), output = FakeVoiceOutput()
     let voice = CascadeVoiceSession(source: src, sink: FakeAudioSink(), transcriber: tr, output: output)
     let seen = Mutex<[VoiceEvent]>([])
-    let rec = SessionRecorder(voice: voice, sessions: repo, turns: turns, audioURL: { URL(fileURLWithPath: "/tmp/\($0.rawValue).m4a") },
+    let rec = SessionRecorder(voice: voice, sessions: repo, turns: turns, audioURL: { URL(fileURLWithPath: "/tmp/\($0.rawValue).m4a") }, verify: { _ in 4_000 },
                               hooks: .init(onVoiceEvent: { e in seen.withLock { $0.append(e) } }))
     let id = try await rec.start()
     src.push(speechMs: 0..<0, silenceMs: 0..<2_000)
@@ -283,8 +313,10 @@ private func waitUntil(_ cond: @escaping () async -> Bool, timeoutMs: Int = 2_00
     let src = FakeAudioSource(), tr = FakeTranscriber(), output = FakeVoiceOutput()
     let voice = CascadeVoiceSession(source: src, sink: FakeAudioSink(), transcriber: tr, output: output)
     let rec = SessionRecorder(voice: voice, sessions: repo, turns: InterviewerTurnRepository(db),
-                              audioURL: { URL(fileURLWithPath: "/tmp/\($0.rawValue).m4a") })
+                              audioURL: { URL(fileURLWithPath: "/tmp/\($0.rawValue).m4a") }, verify: { _ in 4_000 })
     let id = try await rec.start()
+    src.push(speechMs: 0..<0, silenceMs: 0..<100)
+    await waitUntil { await rec.state.canSpeak }
     await rec.speak(TurnDraft(kind: .question, source: .model, text: "Who lived next door?"))
     await waitUntil { await rec.state.speakingTurn != nil }
     src.push(speechMs: 0..<1_000)   // the app's voice, heard by the mic
@@ -305,6 +337,9 @@ private func waitUntil(_ cond: @escaping () async -> Bool, timeoutMs: Int = 2_00
     let voice = FakeVoiceSession()
     let rec = makeRecorder(voice: voice, repo: repo, db: db)
     let id = try await rec.start()
+    await voice.emit(.firstWrite(throughMs: 100))
+    await voice.emit(.transcriptionReady)
+    await waitUntil { await rec.state.canSpeak }
     await voice.emit(.segmentClosed(SegmentTranscript(range: MsRange(start: 0, end: 4_000), text: "the blue door", words: [w("the", 0, 300), w("blue", 300, 700), w("door", 700, 1_100)])))
     await rec.speak(TurnDraft(kind: .reflection, source: .model, text: "A blue door."))
     let said = try #require(await voice.said.first)
@@ -323,6 +358,9 @@ private func waitUntil(_ cond: @escaping () async -> Bool, timeoutMs: Int = 2_00
     let voice = FakeVoiceSession()
     let rec = makeRecorder(voice: voice, repo: repo, db: db)
     let id = try await rec.start()
+    await voice.emit(.firstWrite(throughMs: 100))
+    await voice.emit(.transcriptionReady)
+    await waitUntil { await rec.state.canSpeak }
     await rec.speak(TurnDraft(kind: .question, source: .model, text: "Who lived next door?"))
     let stranger = InterviewerTurnID()
     await voice.emit(.turnStarted(stranger, atMs: 100))
@@ -342,6 +380,9 @@ private func waitUntil(_ cond: @escaping () async -> Bool, timeoutMs: Int = 2_00
     let voice = FakeVoiceSession()
     let rec = makeRecorder(voice: voice, repo: repo, db: db)
     let id = try await rec.start()
+    await voice.emit(.firstWrite(throughMs: 100))
+    await voice.emit(.transcriptionReady)
+    await waitUntil { await rec.state.canSpeak }
     #expect(await rec.speak(TurnDraft(kind: .disclosure, source: .fixed, text: "Invented words.")))
     let said = try #require(await voice.said.first)
     await voice.emit(.turnEnded(said.id, atMs: 900, interrupted: true))   // cut before it started
@@ -358,6 +399,9 @@ private func waitUntil(_ cond: @escaping () async -> Bool, timeoutMs: Int = 2_00
     let voice = FakeVoiceSession()
     let rec = makeRecorder(voice: voice, repo: repo, db: db)
     let id = try await rec.start()
+    await voice.emit(.firstWrite(throughMs: 100))
+    await voice.emit(.transcriptionReady)
+    await waitUntil { await rec.state.canSpeak }
     await voice.setAcceptsTurns(false)
     #expect(await rec.speak(TurnDraft(kind: .disclosure, source: .fixed, text: "Invented words.")) == false)
     let said = try #require(await voice.said.first)
@@ -381,4 +425,218 @@ private func waitUntil(_ cond: @escaping () async -> Bool, timeoutMs: Int = 2_00
     try await rec.stop()
     await rec.interruptTurn()
     #expect(await voice.interruptCalls == 1, "an ended session has no turn to cut")
+}
+
+@Test func recorderWaitsForAWriteBeforeStartingTheClockAndForSpeechBeforeTalking() async throws {
+    let db = try AppDatabase.inMemory(), voice = FakeVoiceSession()
+    let repo = SessionRepository(db)
+    let rec = makeRecorder(voice: voice, repo: repo, db: db)
+    let draft = TurnDraft(kind: .opening, source: .fixed, text: "A question?")
+    let id = try await rec.start()
+    let preparing = await rec.state
+    #expect(preparing.capturePhase == .preparing && preparing.startedAt == nil)
+    #expect(await !rec.speak(draft))
+    await voice.emit(.firstWrite(throughMs: 100))
+    await waitUntil { await rec.state.capturePhase == .recording }
+    #expect(await rec.state.startedAt != nil)
+    #expect(await !rec.speak(draft))
+    await voice.emit(.transcriptionReady)
+    await waitUntil { await rec.state.canSpeak }
+    #expect(await rec.speak(draft))
+    await voice.emit(.transcriptionUnavailable)
+    await waitUntil { await rec.state.transcriptionState == .unavailable }
+    #expect(await rec.state.capturePhase == .recording)
+    #expect(await !rec.speak(draft))
+    async let first: Void = rec.stop()
+    async let second: Void = rec.stop()
+    _ = try await (first, second)
+    #expect(await voice.stopCount == 1)
+    let row = try #require(try repo.fetch(id))
+    #expect(row.audioOutcome == .complete && row.verifiedDurationMs == 4_000 && row.transcriptionUnavailable == true)
+}
+
+@Test func cancellingAStartDoesNotLogARecordingOrAcceptLateEvents() async throws {
+    let (gate, release) = AsyncStream<Void>.makeStream()
+    let db = try AppDatabase.inMemory(), voice = FakeVoiceSession(startup: gate)
+    let repo = SessionRepository(db)
+    let rec = makeRecorder(voice: voice, repo: repo, db: db)
+    let starting = Task { try await rec.start() }
+    await waitUntil { await voice.startCalled }
+    let cancelling = Task { try await rec.stop(cancelIfEmpty: true) }
+    await waitUntil { await voice.stopCalled }
+    #expect(await voice.stopCalled, "Cancel must break the startup wait without releasing the gate")
+    release.finish()   // keep the test bounded if cancellation regresses
+    _ = try await starting.value
+    try await cancelling.value
+    await voice.emit(.firstWrite(throughMs: 100))
+    #expect(try repo.listSessions().isEmpty)
+    #expect(await rec.state.sessionID == nil)
+    #expect(await voice.stopCount == 1)
+}
+
+@Test func aWriteRacingCancellationIsPreserved() async throws {
+    let db = try AppDatabase.inMemory(), voice = FakeVoiceSession()
+    let repo = SessionRepository(db)
+    let rec = makeRecorder(voice: voice, repo: repo, db: db)
+    let id = try await rec.start()
+    await voice.emit(.firstWrite(throughMs: 100))
+    try await rec.stop(cancelIfEmpty: true)
+    #expect(try repo.fetch(id)?.audioOutcome == .complete)
+}
+
+@Test func unverifiedStopLeavesTheSessionAvailableForRecovery() async throws {
+    let db = try AppDatabase.inMemory(), voice = FakeVoiceSession()
+    let repo = SessionRepository(db)
+    let rec = SessionRecorder(voice: voice, sessions: repo, turns: InterviewerTurnRepository(db),
+                              audioURL: { _ in FileManager.default.temporaryDirectory.appending(path: UUID().uuidString) })
+    let id = try await rec.start()
+    await voice.emit(.firstWrite(throughMs: 100))
+    await #expect(throws: (any Error).self) { try await rec.stop() }
+    #expect(await rec.state.capturePhase == .failed)
+    #expect(try repo.unfinishedSessions().map(\.id) == [id])
+}
+
+@Test func anInterruptedWriteMarksAPlayablePrefixAsPartial() async throws {
+    let db = try AppDatabase.inMemory(), voice = FakeVoiceSession()
+    let repo = SessionRepository(db)
+    let rec = makeRecorder(voice: voice, repo: repo, db: db)
+    let id = try await rec.start()
+    await voice.emit(.firstWrite(throughMs: 100))
+    await voice.emit(.failed("write failed"))
+    await voice.emit(.captureEnded(throughMs: 4_000))
+    try await rec.stop()
+    #expect(await rec.state.capturePhase == .saved(.partial))
+    #expect(try repo.fetch(id)?.audioOutcome == .partial)
+}
+
+@Test func aNewLocalRecordingIsPlayableWithoutATranscript() async throws {
+    let db = try AppDatabase.inMemory()
+    let repo = SessionRepository(db)
+    let url = FileManager.default.temporaryDirectory.appending(path: "voice-\(UUID().uuidString).m4a")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let mic = FakeAudioSource(), tr = FakeTranscriber(failStart: true)
+    let voice = CascadeVoiceSession(source: mic, sink: AudioFileWriter(), transcriber: tr)
+    let rec = SessionRecorder(voice: voice, sessions: repo, turns: InterviewerTurnRepository(db), audioURL: { _ in url })
+    let id = try await rec.start()
+    mic.push(speechMs: 0..<1_000)
+    await waitUntil { await rec.state.transcriptionState == .unavailable }
+    try await rec.stop()
+    let saved = try #require(try repo.fetch(id))
+    #expect(saved.audioOutcome == .complete && saved.transcriptionUnavailable == true)
+    #expect(try repo.segments(in: id).isEmpty)
+    #expect(try SegmentPlayer.durationMs(at: url) == saved.verifiedDurationMs)
+    #expect(abs((saved.verifiedDurationMs ?? 0) - 1_000) <= 100)
+}
+
+@Test func processingOptInUsesPendingForANewSegment() async throws {
+    let db = try AppDatabase.inMemory(), voice = FakeVoiceSession()
+    let repo = SessionRepository(db)
+    let rec = SessionRecorder(voice: voice, sessions: repo, turns: InterviewerTurnRepository(db),
+                              audioURL: { _ in FileManager.default.temporaryDirectory.appending(path: UUID().uuidString) },
+                              verify: { _ in 100 }, localOnly: false)
+    let id = try await rec.start()
+    await voice.emit(.segmentClosed(SegmentTranscript(range: MsRange(start: 0, end: 100), text: "hi", words: [w("hi", 0, 100)])))
+    try await rec.stop()
+    #expect(try repo.segments(in: id).map(\.status) == [.pending])
+}
+
+@Test func recorderRemovesFreshHeaderWhenTheMicrophoneCannotStart() async throws {
+    let db = try AppDatabase.inMemory(), repo = SessionRepository(db)
+    let url = FileManager.default.temporaryDirectory.appending(path: "empty-\(UUID().uuidString).m4a")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let mic = FakeAudioSource { throw CocoaError(.fileReadUnknown) }
+    let voice = CascadeVoiceSession(source: mic, sink: AudioFileWriter(), transcriber: FakeTranscriber())
+    let recorder = SessionRecorder(voice: voice, sessions: repo, turns: InterviewerTurnRepository(db), audioURL: { _ in url })
+    await #expect(throws: CocoaError.self) { try await recorder.start() }
+    #expect(mic.stopped)
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+    #expect(try repo.listSessions().isEmpty)
+    #expect(try SessionRecorder.recoverUnfinishedSessions(repo).isEmpty)
+}
+
+@Test func recorderCancelDuringMicrophoneStartupClosesTheFreshContainer() async throws {
+    let (gate, release) = AsyncStream<Void>.makeStream()
+    let entered = Mutex(false)
+    let db = try AppDatabase.inMemory(), repo = SessionRepository(db)
+    let url = FileManager.default.temporaryDirectory.appending(path: "cancel-\(UUID().uuidString).m4a")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let mic = FakeAudioSource {
+        entered.withLock { $0 = true }
+        for await _ in gate {}
+        try Task.checkCancellation()
+    }
+    let voice = CascadeVoiceSession(source: mic, sink: AudioFileWriter(), transcriber: FakeTranscriber())
+    let recorder = SessionRecorder(voice: voice, sessions: repo, turns: InterviewerTurnRepository(db), audioURL: { _ in url })
+    let starting = Task { try await recorder.start() }
+    await waitUntil { entered.withLock { $0 } }
+    #expect(entered.withLock { $0 })
+    let stopping = Task { try await recorder.stop(cancelIfEmpty: true) }
+    await waitUntil { await recorder.state.sessionID == nil }
+    #expect(await recorder.state.sessionID == nil)
+    release.finish()
+    _ = try await starting.value
+    try await stopping.value
+    #expect(mic.stopped && !FileManager.default.fileExists(atPath: url.path))
+    #expect(try repo.listSessions().isEmpty)
+}
+
+@Test func recorderDoesNotKeepAHeaderOnlyRecordingWhenTheEngineNeverDeliversAudio() async throws {
+    let db = try AppDatabase.inMemory(), repo = SessionRepository(db)
+    let url = FileManager.default.temporaryDirectory.appending(path: "silent-\(UUID().uuidString).m4a")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let voice = CascadeVoiceSession(source: FakeAudioSource(), sink: AudioFileWriter(), transcriber: FakeTranscriber())
+    let recorder = SessionRecorder(voice: voice, sessions: repo, turns: InterviewerTurnRepository(db), audioURL: { _ in url })
+    try await recorder.start()
+    await #expect(throws: (any Error).self) { try await recorder.stop() }
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+    #expect(try repo.listSessions().isEmpty)
+}
+
+@Test func recorderDoesNotClaimOrEraseAnExistingFile() async throws {
+    let db = try AppDatabase.inMemory(), repo = SessionRepository(db)
+    let url = FileManager.default.temporaryDirectory.appending(path: "original-\(UUID().uuidString).m4a")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let original = Data("existing bytes".utf8)
+    try original.write(to: url)
+    let voice = FakeVoiceSession()
+    let recorder = SessionRecorder(voice: voice, sessions: repo, turns: InterviewerTurnRepository(db), audioURL: { _ in url })
+    await #expect(throws: (any Error).self) { try await recorder.start() }
+    #expect(await !voice.startCalled)
+    #expect(try Data(contentsOf: url) == original)
+    #expect(try repo.listSessions().isEmpty)
+}
+
+@Test func recorderKeepsUnverifiedMediaFromAnUnknownWriterAfterStartupFailure() async throws {
+    let db = try AppDatabase.inMemory(), repo = SessionRepository(db)
+    let url = FileManager.default.temporaryDirectory.appending(path: "uncertain-\(UUID().uuidString).m4a")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let bytes = Data("unverified media".utf8)
+    let mic = FakeAudioSource {
+        try bytes.write(to: url)
+        throw CocoaError(.fileReadUnknown)
+    }
+    let voice = CascadeVoiceSession(source: mic, sink: FakeAudioSink(), transcriber: FakeTranscriber())
+    let recorder = SessionRecorder(voice: voice, sessions: repo, turns: InterviewerTurnRepository(db), audioURL: { _ in url })
+    await #expect(throws: CocoaError.self) { try await recorder.start() }
+    #expect(try Data(contentsOf: url) == bytes)
+    #expect(try repo.unfinishedSessions().map(\.audioPath) == [url.lastPathComponent])
+}
+
+@Test func recorderKeepsTranscriptFailureAfterALaterReadySignal() async throws {
+    let db = try AppDatabase.inMemory(), repo = SessionRepository(db)
+    let voice = FakeVoiceSession()
+    let recorder = makeRecorder(voice: voice, repo: repo, db: db)
+    let id = try await recorder.start()
+    await voice.emit(.firstWrite(throughMs: 100))
+    await voice.emit(.transcriptionReady)
+    // Occupy the segment index to force a real database constraint failure.
+    let existing = Segment(id: .init(), sessionID: id, index: 0, startMs: 0, endMs: 100, text: "Already there", status: .localOnly)
+    try repo.insert(existing, words: [])
+    await voice.emit(.segmentClosed(SegmentTranscript(range: MsRange(start: 0, end: 100), text: "Hi", words: [w("Hi", 0, 100)])))
+    await voice.emit(.transcriptionReady)
+    try await recorder.stop()
+    #expect(await recorder.state.transcriptionState == .unavailable)
+    let saved = try #require(try repo.fetch(id))
+    #expect(saved.transcriptionUnavailable == true && saved.audioOutcome == .complete)
+    #expect(try repo.segments(in: id) == [existing])
 }

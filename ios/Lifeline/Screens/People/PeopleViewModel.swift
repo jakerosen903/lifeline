@@ -29,7 +29,7 @@ final class PeopleViewModel {
             // Every open mention is a question, whether it came from a mention candidate or from a
             // memory's people. One card per name; answering it resolves the name everywhere.
             var seen = Set<String>()
-            queue = try store.people.mentions(status: .unresolved)
+            queue = try store.people.visibleUnresolvedMentions()
                 .filter { seen.insert(PeopleRepository.normalize($0.text)).inserted }
                 .map(Card.init)
             people = try store.people.people().filter { !$0.isOwner }.map { person in

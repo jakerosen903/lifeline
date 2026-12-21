@@ -59,6 +59,36 @@ private func collect(_ events: AsyncStream<ExtractionEvent>, count: Int, timeout
     #expect(try env.store.candidates.pending(in: env.session).count == 1)
 }
 
+@Test func localAndExcludedWordsStayOutOfExtractionEvenOnRetry() async throws {
+    let env = try Env(texts: ["a private recording", "a withheld detail", "the garden had a pomegranate tree"],
+                      script: [.success(gardenOutput())])
+    try env.store.sessions.setStatus(.localOnly, for: env.segments[0].id)
+    let excluded = try StoreFixtures.memory(in: env.store.memories, candidates: env.store.candidates, segment: env.segments[1].id)
+    try env.store.memories.setExcluded(excluded.id, true)
+    let queue = env.queue()
+    for segment in env.segments { await queue.enqueue(segment.id) }
+    await queue.drain()
+    #expect(env.service.requests.map(\.segmentText) == [env.segments[2].text])
+    #expect(env.service.requests.first?.packet.previousSegments == [])
+    #expect(try env.store.sessions.fetchSegment(env.segments[0].id)?.status == .localOnly)
+}
+
+@Test func retiredProcessingKeepsTheTranscriptAndCannotRestart() async throws {
+    let env = try Env()
+    try env.store.sessions.setStatus(.extracted, for: env.segments[0].id)
+    try env.store.sessions.retirePendingProcessing()
+    try env.store.sessions.retirePendingProcessing()
+    let segments = try env.store.sessions.segments(in: env.session)
+    #expect(segments.map(\.text) == env.segments.map(\.text))
+    #expect(segments.map(\.status) == [.extracted, .localOnly])
+    #expect(try env.store.sessions.sessionsWithPendingSegments().isEmpty)
+    #expect(try SortingStatus.current(store: env.store, reporter: SortingReporter(), hasKey: true).isEmpty)
+    let queue = env.queue()
+    await queue.enqueue(env.segments[1].id)
+    await queue.drain()
+    #expect(env.service.requests.isEmpty)
+}
+
 @Test func rejectedCandidatesAreStoredNotShown() async throws {
     let env = try Env(script: [.success(gardenOutput(quote: "we drove to Yosemite"))])
     let queue = env.queue()

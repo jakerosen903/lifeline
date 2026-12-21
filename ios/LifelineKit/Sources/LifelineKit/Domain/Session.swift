@@ -5,6 +5,11 @@ public enum SessionOrigin: String, Codable, Sendable {
     case tab, page, photo
 }
 
+/// A verified file. Nil on a session means the file has not been verified.
+public enum AudioOutcome: String, Codable, Sendable {
+    case complete, partial
+}
+
 /// One recording. The row exists from the moment recording starts so a crash
 /// leaves evidence; `endedAt` is nil until the session lands.
 public struct Session: Codable, Sendable, Equatable, Identifiable {
@@ -14,6 +19,10 @@ public struct Session: Codable, Sendable, Equatable, Identifiable {
     /// File name inside the audio directory, not an absolute path, so the
     /// container can move between installs.
     public var audioPath: String
+    public var audioOutcome: AudioOutcome?
+    public var verifiedDurationMs: Milliseconds?
+    /// True when on-device speech was unavailable or stopped early. Nil for older sessions.
+    public var transcriptionUnavailable: Bool?
     /// JSON array of stage changes. "[]" until M4 fills it.
     public var stageLog: String
     public var landingChoiceMade: Bool
@@ -49,7 +58,7 @@ public struct Session: Codable, Sendable, Equatable, Identifiable {
 }
 
 public enum SegmentStatus: String, Codable, Sendable {
-    case pending, extracted, failed
+    case pending, extracted, failed, localOnly
 }
 
 /// One completed thought: a span of the session file with its transcript.

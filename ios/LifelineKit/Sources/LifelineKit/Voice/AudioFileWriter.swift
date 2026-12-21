@@ -26,7 +26,8 @@ public actor AudioFileWriter: AudioSink {
     public init() {}
 
     public func open(url: URL, format: AVAudioFormat) throws {
-        try? FileManager.default.removeItem(at: url)
+        // A fresh session owns a fresh URL. A retry must never overwrite an existing recording.
+        guard !FileManager.default.fileExists(atPath: url.path) else { throw Error.writerFailed("file already exists") }
         let writer = try AVAssetWriter(outputURL: url, fileType: .m4a)
         writer.movieFragmentInterval = CMTime(seconds: Self.fragmentIntervalSeconds, preferredTimescale: 600)
         let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
@@ -36,6 +37,7 @@ public actor AudioFileWriter: AudioSink {
             AVEncoderBitRateKey: Self.bitRate,
         ])
         input.expectsMediaDataInRealTime = true
+        guard writer.canAdd(input) else { throw Error.writerFailed("AAC encoding unavailable") }
         writer.add(input)
         guard writer.startWriting() else { throw Error.writerFailed(writer.error?.localizedDescription ?? "startWriting") }
         writer.startSession(atSourceTime: .zero)
@@ -62,7 +64,7 @@ public actor AudioFileWriter: AudioSink {
         // With real-time input the encoder keeps up; a short spin covers the rare backlog.
         var spins = 0
         while !input.isReadyForMoreMediaData && spins < 200 { usleep(1_000); spins += 1 }
-        guard input.append(sample) else { throw Error.writerFailed(writer.error?.localizedDescription ?? "append") }
+        guard input.isReadyForMoreMediaData, input.append(sample) else { throw Error.writerFailed(writer.error?.localizedDescription ?? "append") }
         framesWritten += AVAudioFramePosition(chunk.buffer.frameLength)
     }
 
@@ -71,10 +73,10 @@ public actor AudioFileWriter: AudioSink {
         guard let writer, let input else { return }
         self.writer = nil
         self.input = nil
-        guard writer.status == .writing else { return }
+        guard writer.status == .writing else { throw Error.writerFailed(writer.error?.localizedDescription ?? "writer stopped") }
         input.markAsFinished()
         await writer.finishWriting()
-        if writer.status == .failed { throw Error.writerFailed(writer.error?.localizedDescription ?? "finishWriting") }
+        guard writer.status == .completed else { throw Error.writerFailed(writer.error?.localizedDescription ?? "finishWriting") }
     }
 
     private static func sampleBuffer(from buffer: AVAudioPCMBuffer, at frame: AVAudioFramePosition,

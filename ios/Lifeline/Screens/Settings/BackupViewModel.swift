@@ -6,29 +6,28 @@ import LifelineKit
 @Observable
 final class BackupViewModel {
     private(set) var progressText: String?
-    /// The file to hand to the share sheet once export is done.
-    var shareURL: URL?
-    private(set) var lastExport: (at: Date, bytes: Int64)?
+    /// Files resets its presentation binding before reporting the outcome.
+    /// Keep the archive alive until that outcome arrives.
+    var showingExporter = false
+    private(set) var pendingExport: BackupExport?
+    private(set) var lastExport: BackupExport.Receipt?
     /// The copy the person picked, waiting on "Replace everything…?".
     var confirming: (url: URL, manifest: BackupManifest)?
     private(set) var relaunchText: String?
     private(set) var error: String?
     private let deps: Dependencies
     private let isSessionLive: () -> Bool
-    private static let lastExportKey = "lastExport"
 
     init(deps: Dependencies, isSessionLive: @escaping () -> Bool) {
         self.deps = deps
         self.isSessionLive = isSessionLive
-        if let at = UserDefaults.standard.object(forKey: Self.lastExportKey) as? Date {
-            lastExport = (at, Int64(UserDefaults.standard.integer(forKey: Self.lastExportKey + ".bytes")))
-        }
+        lastExport = BackupExport.lastReceipt(under: deps.audioRoot)
     }
 
     var lastExportText: String? {
         guard let lastExport else { return nil }
         let size = ByteCountFormatter.string(fromByteCount: lastExport.bytes, countStyle: .file)
-        return "Last copy: \(lastExport.at.formatted(.relative(presentation: .named))), \(size)"
+        return "Last export · \(lastExport.at.formatted(.relative(presentation: .named))), \(size)"
     }
 
     var summaryText: String? {
@@ -40,51 +39,65 @@ final class BackupViewModel {
 
     static let liveSessionText = "Finish your recording first"
 
-    /// Builds the file off the main actor; the share sheet opens when it is ready.
+    var canStart: Bool {
+        progressText == nil && pendingExport == nil && confirming == nil && relaunchText == nil
+    }
+
+    /// Build the archive off the main actor, then ask where to save it.
     func export() {
+        guard canStart else { return }
         guard !isSessionLive() else { error = Self.liveSessionText; return }
         error = nil
         progressText = "Copying your memories…"
         let root = deps.audioRoot, database = deps.database, photos = deps.photos
-        let folder = deps.exportWithoutShareSheet ? ((try? Backup.safetyCopyDirectory()) ?? FileManager.default.temporaryDirectory) : FileManager.default.temporaryDirectory
-        let destination = folder.appending(path: Backup.defaultFileName())
-        let share = !deps.exportWithoutShareSheet
+        let skipPicker = deps.savesExportWithoutPicker
         Task.detached(priority: .userInitiated) { [weak self] in
             await Self.sweepPhotos(photos)
             do {
-                let manifest = try Backup.export(root: root, appVersion: Dependencies.appVersion, to: destination, database: database) { line in
-                    Task { @MainActor in self?.progressText = line }
+                let archive = try BackupExport(root: root, appVersion: Dependencies.appVersion, database: database) { line in
+                    Task { @MainActor in
+                        if let self, self.progressText != nil { self.progressText = line }
+                    }
                 }
-                let bytes = Int64((try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? Int) ?? 0)
-                await MainActor.run { self?.exported(destination, manifest: manifest, bytes: bytes, share: share) }
+                // UI tests save a real second file in Documents without driving the system picker.
+                var saved: URL?
+                if skipPicker {
+                    let destination = try Backup.safetyCopyDirectory().appending(path: "Lifeline-\(UUID().uuidString).lifeline")
+                    try FileManager.default.copyItem(at: archive.file, to: destination)
+                    saved = destination
+                }
+                await MainActor.run {
+                    guard let self else { return }
+                    self.progressText = nil
+                    self.pendingExport = archive
+                    if let saved { self.finishExport(.success(saved)) }
+                    else { self.showingExporter = true }
+                }
             } catch {
                 await MainActor.run { self?.progressText = nil; self?.error = "Could not make a copy: \(error.localizedDescription)" }
             }
         }
     }
 
-    private func exported(_ url: URL, manifest: BackupManifest, bytes: Int64, share: Bool) {
-        progressText = nil
-        lastExport = (.now, bytes)
-        UserDefaults.standard.set(Date.now, forKey: Self.lastExportKey)
-        UserDefaults.standard.set(Int(bytes), forKey: Self.lastExportKey + ".bytes")
-        if share { shareURL = url; sharedFile = url }
-    }
-
-    /// The file handed to the share sheet; removed when the sheet closes.
-    private var sharedFile: URL?
-
-    /// The share sheet closed: the file in the temporary folder is a full copy of everything,
-    /// and whatever the person did with it is done, so it goes now.
-    func shareClosed() {
-        guard let url = sharedFile else { return }
-        sharedFile = nil
-        Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: url) }
+    func finishExport(_ result: Result<URL, any Error>?) {
+        guard let pendingExport else { return }
+        self.pendingExport = nil
+        showingExporter = false
+        do {
+            if let receipt = try pendingExport.finish(result) { lastExport = receipt }
+        } catch {
+            if case .success = result {
+                self.error = "Lifeline couldn’t record the export date. Check Files for the saved archive."
+            } else {
+                self.error = "Could not save the archive. \(error.localizedDescription)"
+            }
+        }
     }
 
     /// The person picked a file (or the test named one): copy it and read what is inside off
     /// the main actor (an archive can hold hours of audio), then ask.
     func chose(_ url: URL) {
+        guard canStart else { return }
         guard !isSessionLive() else { error = Self.liveSessionText; return }
         progressText = "Reading the copy…"
         Task.detached(priority: .userInitiated) { [weak self] in

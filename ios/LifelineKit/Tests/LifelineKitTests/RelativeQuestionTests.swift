@@ -32,15 +32,41 @@ private func anchor(_ memory: MemoryRef, _ phrase: String, _ relation: AnchorRel
     #expect(q.choices[1].resultingRange.earliest == d("2000-01-01") && q.choices[1].resultingRange.latest == d("2005-12-31"))
 }
 
-@Test func sameYearAsASiblingInTheCollection() throws {
+@Test func knownSiblingYearOffersEachSideOfTheBand() throws {
     let wagon = ref("The green station wagon", range: .year(1998, origin: .stated, evidence: "in 1998"))
     let bear = ref("The bear at the campsite", range: TimeRange.span(d("1996-01-01"), d("2001-12-31"), granularity: .year, origin: .inferred, evidence: "one of those summers"))
     let q = try #require(RelativeQuestions.question(for: bear, anchors: [], placed: [wagon], siblings: [wagon], birthDate: nil, config: .default))
-    #expect(q.prompt == "Was this the same year as The green station wagon?")
-    #expect(q.choices.map(\.label) == ["Yes (1998)", "No"])
-    #expect(q.choices[0].resultingRange.earliest == d("1998-01-01") && q.choices[0].resultingRange.latest == d("1998-12-31"))
-    // "No" keeps the larger side of the band without 1998: 1999–2001 (3 years) beats 1996–1997 (2 years).
-    #expect(q.choices[1].resultingRange.earliest == d("1999-01-01") && q.choices[1].resultingRange.latest == d("2001-12-31"))
+    #expect(q.prompt == "When was this compared with “The green station wagon” in 1998?")
+    #expect(q.choices.map(\.label) == ["Before 1998", "In 1998", "After 1998"])
+    #expect(q.choices.map(\.id) == ["before", "in", "after"])
+    #expect(q.choices[0].resultingRange.earliest == d("1996-01-01") && q.choices[0].resultingRange.latest == d("1997-12-31"))
+    #expect(q.choices[1].resultingRange.earliest == d("1998-01-01") && q.choices[1].resultingRange.latest == d("1998-12-31"))
+    #expect(q.choices[2].resultingRange.earliest == d("1999-01-01") && q.choices[2].resultingRange.latest == d("2001-12-31"))
+}
+
+@Test func comparingAnEndpointOmitsTheEmptySideAndKeepsPartialYears() throws {
+    let band = ref("The bear", range: .span(d("1996-06-15"), d("2001-02-03"), granularity: .year, origin: .inferred, evidence: nil))
+    let first = ref("The wagon", range: .year(1996, origin: .confirmed, evidence: "in 1996"))
+    let last = ref("The car", range: .fromPhoto(d("2001-01-06")))
+    let start = try #require(RelativeQuestions.question(for: band, anchors: [], placed: [], siblings: [first], birthDate: nil, config: .default))
+    #expect(start.choices.map(\.id) == ["in", "after"])
+    #expect(start.choices[0].resultingRange.earliest == d("1996-06-15"))
+    #expect(start.choices[1].resultingRange.latest == d("2001-02-03"))
+    let end = try #require(RelativeQuestions.question(for: band, anchors: [], placed: [], siblings: [last], birthDate: nil, config: .default))
+    #expect(end.choices.map(\.id) == ["before", "in"])
+    #expect(end.choices[0].resultingRange.earliest == d("1996-06-15"))
+    #expect(end.choices[1].resultingRange.latest == d("2001-02-03"))
+}
+
+@Test func estimatesAndConfirmedRelationsCannotSupplyAnExactComparisonYear() {
+    let band = ref("The bear", range: .span(d("1996-01-01"), d("2001-12-31"), granularity: .year, origin: .inferred, evidence: nil))
+    let uncertain = [
+        ref("Trip", range: .year(1998, origin: .inferred, evidence: nil)),
+        ref("Collection", range: .year(1998, origin: .derived, evidence: nil)),
+        ref("A guess", range: .year(1998, origin: .confirmed, evidence: "before 1999")),
+        ref("The move", range: .stated(between: 1997, and: 1998))
+    ]
+    #expect(RelativeQuestions.question(for: band, anchors: [], placed: [], siblings: uncertain, birthDate: nil, config: .default) == nil)
 }
 
 @Test func noQuestionWhenNothingTheOwnerSaidCanNarrowIt() {
@@ -71,10 +97,9 @@ private func anchor(_ memory: MemoryRef, _ phrase: String, _ relation: AnchorRel
     let wagon = ref("The green station wagon", range: .year(1998, origin: .stated, evidence: "in 1998"))
     let band = ref("The bear", range: TimeRange.span(d("1996-01-01"), d("2001-12-31"), granularity: .year, origin: .inferred, evidence: nil))
     let same = try #require(RelativeQuestions.question(for: band, anchors: [], placed: [wagon], siblings: [wagon], birthDate: nil, config: .default))
-    let yes = RelativeQuestions.apply(same.choices[0], to: band)
-    #expect(yes.displayText == "1998" && yes.evidenceText == "the same year as The green station wagon")
-    let no = RelativeQuestions.apply(same.choices[1], to: band)
-    #expect(no.evidenceText == "not the same year as The green station wagon" && no.displayText == no.evidenceText!)
+    let results = same.choices.map { RelativeQuestions.apply($0, to: band) }
+    #expect(results.map(\.displayText) == ["before 1998", "1998", "after 1998"])
+    #expect(results.map(\.readsAsSaid) == [false, true, false])
 }
 
 @Test func confirmedRangeSurvivesATargetChange() throws {

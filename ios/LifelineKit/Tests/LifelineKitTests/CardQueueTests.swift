@@ -393,6 +393,20 @@ private func ids(_ candidates: Candidate...) -> [String] { candidates.map(\.id.r
     #expect(fresh.closeKept(c.id.rawValue) == KeptClose(), "a complete card closes with nothing left")
 }
 
+@Test func keepOpenCannotRestoreAnAnsweredCardAfterItsSourceIsHidden() throws {
+    let s = SegmentID()
+    let owner = try memory(s, 0, status: .accepted)
+    let chip = try hint(s, 1, for: owner)
+    var old = CardQueue.waiting(pending: [chip], segmentMemories: { _ in [owner] }, candidate: { _ in owner })
+    _ = old.answered(chip.id.rawValue, in: owner.id.rawValue)
+    #expect(kept(old, owner)?.isComplete == true)
+    for hidden in [owner.id, chip.id] {
+        var fresh = CardQueue.waiting(pending: [], segmentMemories: { _ in [] }, candidate: { _ in nil })
+        fresh.keepOpen(from: old, isVisible: { $0 != hidden })
+        #expect(fresh.cards.isEmpty)
+    }
+}
+
 @Test func keepOpenHoldsTheCardsPlaceWhenTheStoreOrdersItLater() throws {
     // Kept on screen in place of its memory; rebuilt, its follow-up comes after the next memory.
     let s = SegmentID()

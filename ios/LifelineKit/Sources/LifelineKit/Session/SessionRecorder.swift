@@ -2,6 +2,16 @@ import Foundation
 
 /// What a session screen shows. Published on `states` after every change.
 public struct RecorderState: Equatable, Sendable {
+    public enum CapturePhase: Equatable, Sendable {
+        case preparing, recording, paused, interrupted, saving, saved(AudioOutcome), failed
+    }
+    public enum TranscriptionState: Equatable, Sendable {
+        case preparing, ready, unavailable
+    }
+    public var capturePhase: CapturePhase = .preparing
+    public var transcriptionState: TranscriptionState = .preparing
+    /// File time at the first write and at close, independent of transcription and of wall time.
+    public var lastWrittenMs: Milliseconds = 0
     public var sessionID: SessionID?
     public var startedAt: Date?
     /// The utterance in progress, revised as the transcriber listens.
@@ -15,8 +25,9 @@ public struct RecorderState: Equatable, Sendable {
     public var turns: [InterviewerTurn] = []
     /// The turn playing now.
     public var speakingTurn: InterviewerTurnID?
-    public var isInterrupted = false
-    public var isPaused = false
+    public var isInterrupted: Bool { capturePhase == .interrupted }
+    public var isPaused: Bool { capturePhase == .paused }
+    public var canSpeak: Bool { capturePhase == .recording && transcriptionState == .ready }
     public var error: String?
     public init() {}
 }
@@ -62,8 +73,15 @@ public actor SessionRecorder {
     private let turns: InterviewerTurnRepository
     private let audioURL: @Sendable (SessionID) throws -> URL
     private let now: @Sendable () -> Date
+    private let verify: @Sendable (URL) throws -> Milliseconds
+    private let localOnly: Bool
     private let hooks: RecorderHooks
     private var session: Session?
+    private var recordingURL: URL?
+    private var startup: Task<Void, Error>?
+    private var stopping: Task<Void, Error>?
+    private var writeFailed = false
+    private var emptyCapture = false
     private var eventTask: Task<Void, Never>?
     /// Turns handed to the voice that have not started yet. A dropped turn never starts, so it gets no row.
     private var drafts: [InterviewerTurnID: TurnDraft] = [:]
@@ -71,17 +89,21 @@ public actor SessionRecorder {
     public init(voice: any VoiceSession, sessions: SessionRepository, turns: InterviewerTurnRepository,
                 audioURL: @escaping @Sendable (SessionID) throws -> URL,
                 now: @escaping @Sendable () -> Date = Date.init,
+                verify: @escaping @Sendable (URL) throws -> Milliseconds = SegmentPlayer.durationMs(at:),
+                localOnly: Bool = true,
                 hooks: RecorderHooks = RecorderHooks()) {
         self.voice = voice
         self.sessions = sessions
         self.turns = turns
         self.audioURL = audioURL
         self.now = now
+        self.verify = verify
+        self.localOnly = localOnly
         self.hooks = hooks
         (states, stateContinuation) = AsyncStream.makeStream()
     }
 
-    /// Inserts the session row, then starts capture. If capture fails to start, the row is removed.
+    /// Inserts the session row before capture. A failed start leaves any bytes available for recovery.
     /// The caller may choose the id so collaborators (the extraction queue) can be built first.
     @discardableResult
     public func start(id: SessionID = SessionID(), kind: SessionKind = .quick,
@@ -89,37 +111,94 @@ public actor SessionRecorder {
                       startedFrom: SessionOrigin = .tab) async throws -> SessionID {
         precondition(session == nil, "SessionRecorder is single-use")
         let url = try audioURL(id)
+        guard !FileManager.default.fileExists(atPath: url.path) else {
+            throw AudioFileWriter.Error.writerFailed("file already exists")
+        }
         let row = Session(id: id, startedAt: now(), endedAt: nil, audioPath: url.lastPathComponent,
                           stageLog: "[]", landingChoiceMade: false, kind: kind,
                           subjectEntityID: subject, subjectPhotoID: subjectPhoto, startedFrom: startedFrom)
         try sessions.insert(row)
         session = row
+        recordingURL = url
         state.sessionID = id
-        state.startedAt = row.startedAt
-
-        let events: AsyncStream<VoiceEvent>
-        do {
-            events = try await voice.start(writingTo: url)
-        } catch {
-            try? sessions.delete(id)
-            session = nil
-            throw error
+        let task = Task {
+            do {
+                let events = try await voice.start(writingTo: url)
+                observe(events)
+            } catch {
+                let empty = try discardEmptyAttempt(id, url: url)
+                if Task.isCancelled, empty { return }
+                state.capturePhase = .failed
+                throw error
+            }
         }
+        startup = task
+        try await task.value
+        return id
+    }
+
+    private func observe(_ events: AsyncStream<VoiceEvent>) {
         eventTask = Task { [weak self] in
             for await event in events { await self?.handle(event) }
         }
-        return id
+    }
+
+    /// The voice owns container cleanup. A failed probe alone is never a reason to delete bytes.
+    private func discardEmptyAttempt(_ id: SessionID, url: URL) throws -> Bool {
+        guard state.startedAt == nil, state.lastWrittenMs == 0, state.segments.isEmpty else { return false }
+        if FileManager.default.fileExists(atPath: url.path) {
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            guard values.isRegularFile == true, values.fileSize == 0 else { return false }
+            try FileManager.default.removeItem(at: url)
+        }
+        try sessions.delete(id)
+        session = nil
+        state = RecorderState()
+        return true
     }
 
     /// Stops capture, stores the closing words and marks the session ended. It returns as soon as
     /// that is done: sorting what was said is the caller's background work. Safe to call twice.
-    public func stop() async throws {
-        guard var row = session, row.endedAt == nil else { return }
-        try await voice.stop()
+    public func stop(cancelIfEmpty: Bool = false) async throws {
+        if let stopping { return try await stopping.value }
+        guard session != nil else { return }
+        state.capturePhase = .saving
+        // Break a cancellable wait in voice.start. Once it hands us a stream, drain it normally
+        // so a first write that raced Cancel is never discarded.
+        if cancelIfEmpty, eventTask == nil { startup?.cancel() }
+        let task = Task {
+            do {
+                try await startup?.value
+                try await finish(cancelIfEmpty: cancelIfEmpty)
+            } catch {
+                state.capturePhase = .failed
+                throw error
+            }
+        }
+        stopping = task
+        try await task.value
+    }
+
+    private func finish(cancelIfEmpty: Bool) async throws {
+        guard let row = session, let url = recordingURL else { return }
+        var closeFailed = false
+        do { try await voice.stop() } catch { closeFailed = true }
         await eventTask?.value
-        row.endedAt = now()
-        try sessions.markEnded(row.id, at: row.endedAt!)   // one column: a stage log written meanwhile stands
-        session = row
+        // A write racing a tap on Cancel still belongs to the person.
+        if cancelIfEmpty || writeFailed || closeFailed || emptyCapture, try discardEmptyAttempt(row.id, url: url) {
+            if !cancelIfEmpty { throw SegmentPlayer.PlaybackError.noAudio }
+            return
+        }
+        let duration = try verify(url)
+        guard duration > 0 else { throw SegmentPlayer.PlaybackError.noAudio }
+        // Allow for rounding and a codec frame at either end.
+        let partial = writeFailed || closeFailed || state.lastWrittenMs > duration + 100
+        let outcome: AudioOutcome = partial ? .partial : .complete
+        let endedAt = now()
+        try sessions.markEnded(row.id, at: endedAt, audioOutcome: outcome, durationMs: duration,
+                               transcriptionUnavailable: state.transcriptionState != .ready)
+        session?.endedAt = endedAt
+        state.capturePhase = .saved(outcome)
         hooks.onStopped()
     }
 
@@ -132,12 +211,12 @@ public actor SessionRecorder {
     }
 
     public func pause() async throws {
-        guard let row = session, row.endedAt == nil else { return }
+        guard state.capturePhase == .recording, stopping == nil else { return }
         try await voice.pause()
     }
 
     public func resume() async throws {
-        guard let row = session, row.endedAt == nil else { return }
+        guard state.isPaused || state.isInterrupted, stopping == nil else { return }
         try await voice.resume()
     }
 
@@ -152,7 +231,7 @@ public actor SessionRecorder {
     /// Returns false when the session has ended or the voice refused the turn.
     @discardableResult
     public func speak(_ draft: TurnDraft) async -> Bool {
-        guard let row = session, row.endedAt == nil else { return false }
+        guard state.canSpeak, stopping == nil else { return false }
         let id = InterviewerTurnID()
         drafts[id] = draft
         let accepted = await voice.say(SpokenTurn(id: id, text: draft.text))
@@ -160,25 +239,25 @@ public actor SessionRecorder {
         return accepted
     }
 
-    /// After a crash: every session left open has its recording ended. One with words waits for
-    /// its landing (the app opens it first); one with nothing said is closed quietly.
-    /// Returns the sessions to resume, newest first.
+    /// After a crash, the landing checks the original even if no transcript reached the store.
     public nonisolated static func recoverUnfinishedSessions(_ repo: SessionRepository, now: Date = .now) throws -> [Session] {
-        var resume: [Session] = []
-        for s in try repo.unfinishedSessions() {
-            try repo.markEnded(s.id, at: now)
-            try repo.appendToStageLog(s.id, reason: "crash", at: now)
-            if try repo.segments(in: s.id).isEmpty {
-                try repo.markLanded(s.id, now: now)
-            } else if let updated = try repo.fetch(s.id) {
-                resume.append(updated)
-            }
-        }
-        return resume.sorted { $0.startedAt > $1.startedAt }
+        try repo.endInterruptedRecordings(at: now)
     }
 
     private func handle(_ event: VoiceEvent) {
         switch event {
+        case .firstWrite(let throughMs):
+            state.lastWrittenMs = throughMs
+            state.startedAt = now()
+            if stopping == nil, state.capturePhase == .preparing { state.capturePhase = .recording }
+        case .captureEnded(let throughMs):
+            state.lastWrittenMs = throughMs
+            emptyCapture = throughMs == 0
+        case .transcriptionReady:
+            if state.transcriptionState != .unavailable { state.transcriptionState = .ready }
+        case .transcriptionUnavailable:
+            state.transcriptionState = .unavailable
+            state.partial = ""
         case .speechStarted:
             state.isSpeaking = true
         case .transcriptPartial(let text):
@@ -193,14 +272,16 @@ public actor SessionRecorder {
             state.partial = ""
             state.spoken = ""
         case .interrupted:
-            state.isInterrupted = true
+            if stopping == nil, !state.isPaused { state.capturePhase = .interrupted }
+            state.isSpeaking = false
         case .paused:
-            state.isPaused = true
+            if stopping == nil { state.capturePhase = .paused }
             state.isSpeaking = false
         case .resumed:
-            state.isInterrupted = false
-            state.isPaused = false
+            if stopping == nil { state.capturePhase = .recording }
         case .failed(let message):
+            writeFailed = true
+            if stopping == nil { state.capturePhase = .failed }
             state.error = message
         case .turnStarted(let id, let startMs):
             storeTurn(id, startMs: startMs)
@@ -244,7 +325,7 @@ public actor SessionRecorder {
         guard let session, !transcript.words.isEmpty else { return }
         let segment = Segment(id: .init(), sessionID: session.id, index: state.segments.count,
                               startMs: transcript.range.start, endMs: transcript.range.end,
-                              text: transcript.text, status: .pending)
+                              text: transcript.text, status: localOnly ? .localOnly : .pending)
         let words = transcript.words.enumerated().map { i, w in
             Word(segmentID: segment.id, index: i, text: w.text, startMs: w.range.start, endMs: w.range.end)
         }
@@ -253,7 +334,8 @@ public actor SessionRecorder {
             state.segments.append(segment)
             hooks.onSegmentStored(segment.id)
         } catch {
-            state.error = "could not save segment \(segment.index): \(error)"
+            state.transcriptionState = .unavailable
+            state.error = "Some of the transcript could not be saved."
         }
     }
 }

@@ -112,7 +112,12 @@ public actor ExtractionQueue {
             return
         }
         do {
-            guard let segment = try store.sessions.fetchSegment(segmentID) else { return }
+            guard let segment = try store.sessions.fetchSegment(segmentID), segment.sessionID == session else { return }
+            let excluded = try store.memories.excludedSegmentIDs(in: session)
+            guard segment.status != .localOnly, !excluded.contains(segmentID) else {
+                emit.yield(.skipped(segment: segmentID))
+                return
+            }
             if try store.candidates.hasCandidates(for: segmentID, version: service.version) {
                 // Rows exist but the status may not: a kill between the two. Close it out.
                 if segment.status == .pending { try store.sessions.setStatus(.extracted, for: segmentID) }
@@ -120,7 +125,8 @@ public actor ExtractionQueue {
                 return
             }
             let words = try store.sessions.words(in: segmentID).map(\.text)
-            let request = ExtractionRequest(segmentID: segmentID, segmentText: segment.text, words: words, packet: try packet(for: segment))
+            let request = ExtractionRequest(segmentID: segmentID, segmentText: segment.text, words: words,
+                                            packet: try packet(for: segment, excluded: excluded))
             var response = try await service.extract(request)
             if Self.isBlank(response.output) {
                 // Seen once on device: one memory with every field empty and nothing else. Noise, not an answer. Ask again once.
@@ -169,8 +175,8 @@ public actor ExtractionQueue {
             && output.memories.allSatisfy { $0.quote.trimmingCharacters(in: .whitespaces).isEmpty && $0.title.trimmingCharacters(in: .whitespaces).isEmpty }
     }
 
-    private func packet(for segment: Segment) throws -> ContextPacket {
-        let previous = try store.sessions.segments(in: session)
+    private func packet(for segment: Segment, excluded: Set<SegmentID>) throws -> ContextPacket {
+        let previous = try store.sessions.segments(in: session).filter { $0.status != .localOnly && !excluded.contains($0.id) }
         let memories = try store.memories.memories(in: session)
         let freeText = try store.profile.fetch()?.freeText
         // Earlier memories that read like this segment, so a retelling can be named (M4.1).
@@ -181,9 +187,12 @@ public actor ExtractionQueue {
             .map { ($0, (try? store.people.aliasesOldestFirst(of: $0.id)) ?? []) }
             .sorted { Self.isNamed($0, in: recentText) && !Self.isNamed($1, in: recentText) }
         // This session's cards still waiting, except this segment's own, so a continuation can name one (M5).
-        let pending = try store.candidates.pending(in: session).filter { $0.kind == .memory && $0.segmentID != segment.id }
+        let allowed = Set(previous.map(\.id))
+        let pending = try store.candidates.pending(in: session).filter {
+            $0.kind == .memory && $0.segmentID != segment.id && allowed.contains($0.segmentID)
+        }
         // The handles found in the other segments of this recording, so the same person keeps one handle (PC-d, D30).
-        let handlePeople = try store.candidates.handlePeople(inSession: session, except: segment.id)
+        let handlePeople = try store.candidates.handlePeople(inSession: session, except: segment.id, excluding: excluded)
         var storyIDs: [StoryID] = []
         var stories: [(Story, [Memory])] = []
         for memory in related + memories {

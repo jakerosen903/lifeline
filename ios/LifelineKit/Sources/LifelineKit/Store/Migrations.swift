@@ -447,6 +447,14 @@ enum Migrations {
                 t.add(column: "photo_pages_done", .boolean).notNull().defaults(to: false)
             }
         }
+        // Old recordings keep nil until verified. Neither a transcript nor an end date proves a file plays.
+        m.registerMigration("v17") { db in
+            try db.alter(table: "session") { t in
+                t.add(column: "audio_outcome", .text)
+                t.add(column: "verified_duration_ms", .integer)
+                t.add(column: "transcription_unavailable", .boolean)
+            }
+        }
         return m
     }
 }

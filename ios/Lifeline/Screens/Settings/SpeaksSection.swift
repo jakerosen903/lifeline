@@ -29,6 +29,11 @@ struct SpeaksSection: View {
         } footer: {
             Text("Off, Lifeline only listens. A change applies to the next session.")
         }
-        .onAppear { onlyCompact = VoicePicker.onlyCompact(AVSpeechVoiceOutput.installedVoices()) }
+        .onChange(of: speaks, initial: true) { _, enabled in
+            guard enabled else { return }
+            AVSpeechVoiceOutput.prepareVoice { compact in
+                Task { @MainActor in onlyCompact = compact }
+            }
+        }
     }
 }

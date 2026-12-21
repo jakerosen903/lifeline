@@ -1,6 +1,6 @@
 import XCTest
 
-/// Cards, confirmation, people and the Settings key, with the scripted voice and extraction services.
+/// Cards, confirmation, people and local-only settings, with the scripted voice and extraction services.
 final class ExtractionUITests: XCTestCase {
     @MainActor
     private func launchToHome() -> XCUIApplication {
@@ -96,21 +96,19 @@ final class ExtractionUITests: XCTestCase {
     }
 
     @MainActor
-    func testSettingsSavesAKeyState() {
-        let app = launchToHome()
+    func testLegacyKeyCanBeRemovedButCannotEnableAI() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiTesting", "-uiTesting-localOnly"]
+        app.launch()
+        app.skipFirstOpen()
         app.openSettings()
-        let field = app.textFields["settings.apiKey"]
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.tap()
-        field.typeText("sk-ant-api03-" + String(repeating: "a", count: 40))
-        XCTAssertTrue((field.value as? String)?.hasPrefix("sk-ant") == true, "typed text reached the field: \(String(describing: field.value))")
-        XCTAssertTrue(app.buttons["settings.apiKeySave"].isEnabled, "a well-formed key enables Save")
-        field.typeText("\n")   // Return saves, like the button
-        let status = app.staticTexts["settings.apiKeyStatus"]
-        XCTAssertTrue(status.waitForExistence(timeout: 5))
-        let saved = NSPredicate(format: "label == %@", "Key saved")
-        expectation(for: saved, evaluatedWith: status)
-        waitForExpectations(timeout: 5)
-        XCTAssertTrue(app.buttons["settings.apiKeyRemove"].exists, "a saved key can be removed")
+        XCTAssertTrue(app.reveal(app.buttons["settings.apiKeyRemove"]))
+        XCTAssertFalse(app.textFields["settings.apiKey"].exists)
+        app.buttons["settings.apiKeyRemove"].tap()
+        let remove = app.buttons["Remove key"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        remove.tap()
+        XCTAssertTrue(app.buttons["settings.apiKeyRemove"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["settings.localOnly"].exists)
     }
 }
