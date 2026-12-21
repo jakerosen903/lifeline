@@ -2,6 +2,12 @@
 
 One entry per decision. Newest first. Status is Decided, Open, or Superseded.
 
+## 2026-12-20 · Find local recordings without accepting a suggestion
+
+**Status** Decided for the local beta. See [recording search](specs/2026-12-20-recording-search.md).
+
+Keep Library as the initial search scope. In Recordings, browse visible finished sessions by date and search their on-device transcripts. Recheck the match and its visibility when opening it. Cue the full recording at the matching segment and wait for the person to press Play. Leave the library index and the underlying recording alone.
+
 ## 2026-12-20 · Rescue copies and restore checks
 
 **Status** Decided for the local beta. See [backup validation](specs/2026-12-20-backup-validation.md).

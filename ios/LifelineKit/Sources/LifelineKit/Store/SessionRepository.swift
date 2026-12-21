@@ -3,7 +3,7 @@ import GRDB
 
 /// Reads and writes sessions, segments and words.
 public struct SessionRepository: Sendable {
-    fileprivate let db: AppDatabase
+    let db: AppDatabase
 
     public init(_ db: AppDatabase) { self.db = db }
 
