@@ -59,7 +59,12 @@ public actor SortingWorker {
     /// Drops this session's pending work, now and for the rest of this pass.
     public func cancel(session: SessionID) async {
         cancelled.insert(session)
-        active[session] = nil
+        await active.removeValue(forKey: session)?.cancel()
+    }
+
+    /// A deletion that rolled back must not prevent the next pass from retrying.
+    public func allowRetry(session: SessionID) {
+        cancelled.remove(session)
     }
 
     private func pendingCount(_ session: SessionID) -> Int {

@@ -66,13 +66,22 @@ private struct Env {
     try env.store.sessions.insert(pending, words: [Word(segmentID: pending.id, index: 0, text: "my", startMs: 10_000, endMs: 10_200)])
     try env.store.people.insertMention(Mention(id: .init(), segmentID: segments[0].id, text: "Maya", status: .unresolved, personID: nil, relationText: "my sister"))
     try PromptLogRepository(env.db).record(promptID: "p1", session: doomed, at: .now)
-    let audio = FileManager.default.temporaryDirectory.appending(path: "\(doomed.rawValue).m4a")
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let audio = try AudioLocation.url(for: doomed, under: root)
+    try await env.db.writer.write { db in
+        try db.execute(sql: "UPDATE session SET audio_path = ? WHERE id = ?", arguments: [audio.lastPathComponent, doomed.rawValue])
+    }
+    try env.store.sessions.markEnded(doomed, at: .now)
     try Data("tone".utf8).write(to: audio)
 
     let service = FakeExtractionService()
     let worker = SortingWorker(store: env.store, service: service)
     await worker.cancel(session: doomed)
-    try env.actions.deleteSession(doomed, audioURL: audio)
+    let deletion = RecordingDeletion(database: env.db, root: root)
+    let preview = try deletion.preview(doomed)
+    #expect(preview.removedMemories == 1 && preview.survivingMemories == 0 && preview.segments == 2)
+    #expect(try deletion.delete(preview))
 
     #expect(!FileManager.default.fileExists(atPath: audio.path))
     let counts = try rowCounts(env.db, doomed: doomed, pending: pending, segment: segments[0], memory: memories[0])
@@ -86,7 +95,10 @@ private struct Env {
 @Test func deleteSessionWithoutAFileStillRemovesTheRows() throws {
     let env = try Env()
     let (doomed, _, _) = try env.told(["the garden had a pomegranate tree"])
-    try env.actions.deleteSession(doomed, audioURL: FileManager.default.temporaryDirectory.appending(path: "missing-\(UUID().uuidString).m4a"))
+    try env.store.sessions.markEnded(doomed, at: .now)
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let deletion = RecordingDeletion(database: env.db, root: root)
+    #expect(try deletion.delete(deletion.preview(doomed)))
     #expect(try env.store.sessions.fetch(doomed) == nil)
 }
 

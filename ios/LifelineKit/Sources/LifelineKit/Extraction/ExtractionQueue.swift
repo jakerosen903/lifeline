@@ -31,6 +31,8 @@ public actor ExtractionQueue {
 
     private var waiting: [SegmentID] = []
     private var running = false
+    private var cancelled = false
+    private var workerTask: Task<Void, Never>?
     private var keyMissing = false
     private var lastFailure: [SegmentID: ExtractionError] = [:]
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
@@ -53,6 +55,7 @@ public actor ExtractionQueue {
     public var isKeyMissing: Bool { keyMissing }
 
     public func enqueue(_ segment: SegmentID) {
+        guard !cancelled else { return }
         waiting.append(segment)
         startWorkerIfNeeded()
     }
@@ -62,7 +65,7 @@ public actor ExtractionQueue {
     /// the segments up. Work in flight carries on in the background.
     public func drain() async {
         let deadline = ContinuousClock.now + drainDeadline
-        guard await waitUntilIdle(until: deadline), !keyMissing else { return }
+        guard await waitUntilIdle(until: deadline), !keyMissing, !cancelled else { return }
         let retry = ((try? store.sessions.segments(in: session, status: .pending)) ?? [])
             .filter { lastFailure[$0.id]?.isTransient ?? true }
         guard !retry.isEmpty else { return }
@@ -76,12 +79,19 @@ public actor ExtractionQueue {
         emit.finish()
     }
 
+    public func cancel() {
+        cancelled = true
+        workerTask?.cancel()
+        waiting.removeAll()
+        emit.finish()
+    }
+
     // MARK: - Worker
 
     private func startWorkerIfNeeded() {
-        guard !running else { return }
+        guard !running, !cancelled else { return }
         running = true
-        Task { await self.work() }
+        workerTask = Task { await self.work() }
     }
 
     private func work() async {
@@ -92,6 +102,7 @@ public actor ExtractionQueue {
         }
         reporter?.activityChanged(active: false)
         running = false
+        workerTask = nil
         let waiters = idleWaiters
         idleWaiters = []
         waiters.forEach { $0.resume() }
@@ -128,10 +139,12 @@ public actor ExtractionQueue {
             let request = ExtractionRequest(segmentID: segmentID, segmentText: segment.text, words: words,
                                             packet: try packet(for: segment, excluded: excluded))
             var response = try await service.extract(request)
+            guard !cancelled else { return }
             if Self.isBlank(response.output) {
                 // Seen once on device: one memory with every field empty and nothing else. Noise, not an answer. Ask again once.
                 log("segment \(segment.index): blank answer from \(response.model), asking again")
                 response = try await service.extract(request)
+                guard !cancelled else { return }
                 if Self.isBlank(response.output) { throw ExtractionError.badOutput("blank answer") }
             }
             // A handle of another segment of the recording may be named with no `people` entry in this answer (D17).
@@ -156,12 +169,14 @@ public actor ExtractionQueue {
             if validated.flags.isAnySet { emit.yield(.flags(validated.flags, segment: segmentID)) }
             emit.yield(.candidates(shown, segment: segmentID))
         } catch let error as ExtractionError {
+            guard !cancelled else { return }
             if error == .noKey { keyMissing = true }
             lastFailure[segmentID] = error
             reporter?.failed(error)
             log("segment \(segmentID) failed: \(error)")
             emit.yield(.failed(segment: segmentID, error))
         } catch {
+            guard !cancelled else { return }
             log("segment \(segmentID) store error: \(error)")
             emit.yield(.failed(segment: segmentID, .badOutput("store: \(error)")))
         }

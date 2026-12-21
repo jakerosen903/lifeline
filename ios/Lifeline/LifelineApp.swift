@@ -25,6 +25,22 @@ struct LifelineApp: App {
 @MainActor
 @Observable
 final class AppModel {
+    private(set) var deletionPending = false
+    private(set) var retryingDeletion = false
+
+    func recordingDeleted(cleanupPending: Bool) {
+        deletionPending = cleanupPending
+        home?.refresh()
+        timeline?.refresh()
+    }
+
+    func retryDeletion() async {
+        guard let deps, !retryingDeletion else { return }
+        retryingDeletion = true
+        let cleanup = deps.recordingDeletion
+        deletionPending = await Task.detached(priority: .utility) { !cleanup.retryPending() }.value
+        retryingDeletion = false
+    }
     private(set) var deps: Dependencies?
     /// The one live session or landing. Owned here so any tab can start a session.
     private(set) var home: HomeViewModel?
@@ -42,6 +58,7 @@ final class AppModel {
         do {
             let deps = CommandLine.arguments.contains("-uiTesting") ? try Dependencies.uiTesting() : try Dependencies.live()
             self.deps = deps
+            deletionPending = !deps.recordingDeletion.retryPending()
             notice = ShellNotice(deps.launchNotice)
             hasProfile = try deps.profile.fetch() != nil
             // Sessions and Timeline must see the recovery metadata on their first read.

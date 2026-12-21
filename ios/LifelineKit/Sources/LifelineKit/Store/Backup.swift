@@ -84,6 +84,8 @@ public enum Backup {
     /// when complete, so a half-written file never looks like a copy.
     static func export(appDirectory appDir: URL, appVersion: String, to destination: URL, database: AppDatabase?,
                        progress: @Sendable (String) -> Void) throws -> BackupManifest {
+        ArchiveAccess.lock.lock()
+        defer { ArchiveAccess.lock.unlock() }
         let fm = FileManager.default
         let work = fm.temporaryDirectory.appending(path: "lifeline-export-\(UUID().uuidString)", directoryHint: .isDirectory)
         try fm.createDirectory(at: work, withIntermediateDirectories: true)
@@ -186,6 +188,8 @@ public enum Backup {
     /// Unpacks to a staging directory, checks the schema, writes the safety copy, leaves the marker.
     @discardableResult
     public static func stage(_ archive: URL, root: URL, appVersion: String, database: AppDatabase? = nil, safetyCopyDirectory: URL) throws -> PendingRestore {
+        ArchiveAccess.lock.lock()
+        defer { ArchiveAccess.lock.unlock() }
         let fm = FileManager.default
         let manifest = try inspect(archive)
         guard !Migrations.isNewer(manifest.schemaVersion, than: Migrations.currentSchemaVersion) else { throw Error.newerSchema(manifest.schemaVersion) }
@@ -332,6 +336,15 @@ public enum Backup {
         } else {
             let opened = try DatabaseQueue(path: source.path)
             try opened.backup(to: target)
+        }
+        // An interrupted deletion may have left files beside the database. Do not pack
+        // those files, or unused pages containing old text, into a portable copy.
+        try target.writeWithoutTransaction { db in
+            if try db.tableExists("recording_cleanup"),
+               try Int.fetchOne(db, sql: "SELECT 1 FROM recording_cleanup LIMIT 1") != nil {
+                throw RecordingDeletion.Failure.cleanupPending
+            }
+            try db.execute(sql: "VACUUM")
         }
         return try target.read { db in
             (try Int.fetchOne(db, sql: "select count(*) from session") ?? 0,

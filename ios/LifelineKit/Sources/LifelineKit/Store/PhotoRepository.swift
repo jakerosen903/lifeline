@@ -82,19 +82,22 @@ public struct PhotoRepository: Sendable {
     }
 
     /// True when the photo has a home besides this session: a link to an entity, a link to a memory with a span
-    /// outside this session, or another session that points at it.
+    /// outside this session, another session or a contact picture.
     public func hasOtherHome(_ photo: PhotoID, than session: SessionID) throws -> Bool {
-        try db.writer.read { db in
-            try Bool.fetchOne(db, sql: """
-                select exists (select 1 from photo_link where photo_id = ?1 and entity_id is not null)
-                    or exists (
-                        select 1 from photo_link
-                        join memory_span on memory_span.memory_id = photo_link.memory_id
-                        join segment on segment.id = memory_span.segment_id
-                        where photo_link.photo_id = ?1 and segment.session_id <> ?2)
-                    or exists (select 1 from session where subject_photo_id = ?1 and id <> ?2)
-                """, arguments: [photo.rawValue, session.rawValue]) ?? false
-        }
+        try db.writer.read { try Self.hasOtherHome(photo, than: session, in: $0) }
+    }
+
+    static func hasOtherHome(_ photo: PhotoID, than session: SessionID, in db: Database) throws -> Bool {
+        try Bool.fetchOne(db, sql: """
+            select exists (select 1 from photo_link where photo_id = ?1 and entity_id is not null)
+                or exists (
+                    select 1 from photo_link
+                    join memory_span on memory_span.memory_id = photo_link.memory_id
+                    join segment on segment.id = memory_span.segment_id
+                    where photo_link.photo_id = ?1 and segment.session_id <> ?2)
+                or exists (select 1 from session where subject_photo_id = ?1 and id <> ?2)
+                or exists (select 1 from person where contact_photo_id = ?1)
+            """, arguments: [photo.rawValue, session.rawValue]) ?? false
     }
 
     /// Inserts a photo row with no link. A session row that points at it, or a later link, gives it a home;
@@ -185,6 +188,9 @@ public struct PhotoRepository: Sendable {
         try db.writer.write { db in
             guard try Self.removeLink(photo, from: subject, in: db) else { return nil }
             if case .entity(let entity) = subject {
+                // Explicitly removing this person's picture also releases their copy. Other owners keep theirs.
+                try db.execute(sql: "update person set contact_photo_id = null where entity_id = ? and contact_photo_id = ?",
+                               arguments: [entity.rawValue, photo.rawValue])
                 try db.execute(sql: "insert or ignore into photo_page_declined (photo_id, entity_id) values (?, ?)",
                                arguments: [photo.rawValue, entity.rawValue])
             }
@@ -256,7 +262,7 @@ public struct PhotoRepository: Sendable {
         return try isStory && removeLink(photo, from: .entity(page), in: db)
     }
 
-    /// Deletes every photo row with no link and no session that points at it; returns them.
+    /// Deletes and returns every photo with no owner.
     public func deleteUnlinked() throws -> [Photo] {
         try db.writer.write { db in
             let orphans = try Photo.fetchAll(db, sql: "select * from photo where \(Self.homeless)")
@@ -265,9 +271,11 @@ public struct PhotoRepository: Sendable {
         }
     }
 
-    /// A photo is homeless when no link and no session holds it.
-    private static let homeless = """
-        id not in (select photo_id from photo_link) and id not in (select subject_photo_id from session where subject_photo_id is not null)
+    /// A page, a memory, a recording or a contact picture can still hold a photo.
+    static let homeless = """
+        id not in (select photo_id from photo_link)
+        and id not in (select subject_photo_id from session where subject_photo_id is not null)
+        and id not in (select contact_photo_id from person where contact_photo_id is not null)
         """
 
     private static func subjectPhoto(of session: SessionID, in db: Database) throws -> Photo? {

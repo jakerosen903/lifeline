@@ -2,6 +2,12 @@
 
 One entry per decision. Newest first. Status is Decided, Open, or Superseded.
 
+## 2026-12-20 · Delete a recording from Sessions
+
+**Status** Decided for the local beta. See [deleting a recording](specs/2026-12-20-recording-deletion.md).
+
+Finish and Sessions share one confirmation and deletion operation. The database commits the removal and a list of relative media names together. After that commit, Lifeline unlinks only unowned media and retries interrupted cleanup. A pending restore blocks deletion. An unfinished deletion blocks new exports. Other recordings, shared photos and independent edits survive.
+
 ## 2026-12-20 · Local recording beta
 
 **Status** Decided for this beta. See [the recording spec](specs/2026-12-20-local-beta.md).
