@@ -314,6 +314,66 @@ private func stagedRestore() throws -> (target: Root, documents: URL) {
         #expect(names.count == 8 && !names.contains { $0.hasSuffix(".partial") }, "no partial file or empty placeholder is left: \(names)")
     }
 
+    @Test func anIncompleteCurrentArchiveStopsRestoreBeforeTheSafetyCopyOrMarker() throws {
+        let phone = try Root(sessions: 1, memories: 1, photos: 1)
+        let archive = phone.url.appending(path: "complete.lifeline")
+        try Backup.export(root: phone.url, appVersion: "1.0", to: archive, database: phone.db)
+        let documents = try docs()
+        let fm = FileManager.default
+        let audio = try phone.audioBytes()
+        let name = try #require(phone.photoFileNames().first)
+        try fm.removeItem(at: PhotoLocation.path(under: phone.url).appending(path: name))
+
+        let failure = Backup.IncompleteMedia(unreadableAudio: 0, unreadablePhotos: 1, source: .currentArchive)
+        #expect(throws: failure) {
+            try Backup.stage(archive, root: phone.url, appVersion: "1.0", database: phone.db, safetyCopyDirectory: documents)
+        }
+        #expect(failure.localizedDescription.contains("1 photo in your current archive"))
+        #expect(try fm.contentsOfDirectory(atPath: documents.path).isEmpty)
+        #expect(!fm.fileExists(atPath: phone.url.appending(path: Backup.markerName).path))
+        #expect(!fm.fileExists(atPath: phone.url.appending(path: Backup.stagingName).path))
+        #expect(try !Backup.applyPendingRestore(root: phone.url, safetyCopyDirectory: documents))
+        #expect(try phone.audioBytes() == audio)
+    }
+
+    @Test func anIncompleteReplacedArchiveWaitsWithoutWritingRescueCopiesOnEveryLaunch() throws {
+        let (phone, documents) = try stagedRestore()
+        let fm = FileManager.default
+        let before = try fm.contentsOfDirectory(atPath: documents.path)
+        let (name, bytes) = try #require(try phone.audioBytes().first)
+        let damaged = Data("interrupted recording".utf8)
+        try damaged.write(to: AudioLocation.directory(under: phone.url).appending(path: name))
+
+        #expect(try Backup.applyPendingRestore(root: phone.url, safetyCopyDirectory: documents))
+        #expect(try !Backup.applyPendingRestore(root: phone.url, safetyCopyDirectory: documents))
+        let aside = phone.url.appending(path: Backup.replacedName)
+        let audio = aside.appending(path: "audio/\(name)")
+        #expect(try Data(contentsOf: audio) == damaged)
+        #expect(fm.fileExists(atPath: aside.appending(path: Backup.databaseName).path))
+        #expect(try fm.contentsOfDirectory(atPath: documents.path) == before)
+
+        // Once a complete copy is possible, the next launch saves it and frees the folder.
+        try bytes.write(to: audio)
+        #expect(try !Backup.applyPendingRestore(root: phone.url, safetyCopyDirectory: documents))
+        let saved = try #require(try archives(in: documents).first { $0.lastPathComponent.hasPrefix("Lifeline-replaced-") })
+        #expect(try Backup.entryNames(of: saved).contains("audio/\(name)"))
+        #expect(try Backup.inspect(saved).unreadableAudio == nil)
+        #expect(!fm.fileExists(atPath: aside.path))
+    }
+
+    @Test func aMissingReplacedDatabaseDoesNotEraseTheRemainingMedia() throws {
+        let phone = try Root(sessions: 0, memories: 0)
+        let documents = try docs()
+        let folder = phone.url.appending(path: "\(Backup.replacedName)/audio")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let audio = folder.appending(path: "a.m4a")
+        try BackupTone.write(to: audio)
+        let original = try Data(contentsOf: audio)
+        #expect(try !Backup.applyPendingRestore(root: phone.url, safetyCopyDirectory: documents))
+        #expect(try Data(contentsOf: audio) == original)
+        #expect(try archives(in: documents).isEmpty)
+    }
+
     @Test func aFailedStageReleasesTheNameItReserved() throws {
         let phone = try Root(sessions: 1, memories: 1)
         let archive = phone.url.appending(path: "self.lifeline")

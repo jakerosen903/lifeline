@@ -12,6 +12,8 @@ If some media is missing or fails the playback or image checks, name the affecte
 
 Check the archive layout, database integrity, migration path, manifest totals and referenced files before staging a replacement. A valid older file can lack photo totals. Missing or unreadable media must stop replacement and explain what could not be read. An intact replacement keeps the normal safety copy and relaunch behavior.
 
+Lifeline must save a complete safety copy before it schedules a restore and again before it removes the previous library after relaunch.
+
 ## Device test after deleting a recording
 
 1. Use the disposable archive from the previous test. Include a photo story and record a distinctive closing phrase. Save to Files. Verify the date changes only after saving.
