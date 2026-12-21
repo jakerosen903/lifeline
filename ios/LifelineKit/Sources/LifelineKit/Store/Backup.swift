@@ -14,6 +14,9 @@ public struct BackupManifest: Codable, Sendable, Equatable {
     /// Nil in a copy an older build wrote (before photos); 0 when there were none.
     public var photoFiles: Int?
     public var photoBytes: Int64?
+    /// Present on rescue copies. Always probe the actual files again before a restore.
+    public var unreadableAudio: Int?
+    public var unreadablePhotos: Int?
 
     public init(appVersion: String, schemaVersion: String, createdAt: Date, sessions: Int, memories: Int, audioFiles: Int, audioBytes: Int64,
                 photoFiles: Int? = nil, photoBytes: Int64? = nil) {
@@ -28,6 +31,19 @@ public struct BackupManifest: Codable, Sendable, Equatable {
 /// never in it. A restore is staged, a safety copy of the phone's current archive is written
 /// first, and the swap happens at the next launch before the database opens.
 public enum Backup {
+    public struct IncompleteMedia: LocalizedError, Equatable {
+        public let unreadableAudio: Int
+        public let unreadablePhotos: Int
+
+        public var errorDescription: String? {
+            var items: [String] = []
+            if unreadableAudio > 0 { items.append(unreadableAudio == 1 ? "1 recording" : "\(unreadableAudio) recordings") }
+            if unreadablePhotos > 0 { items.append(unreadablePhotos == 1 ? "1 photo" : "\(unreadablePhotos) photos") }
+            let verb = unreadableAudio + unreadablePhotos == 1 ? "is" : "are"
+            return "\(items.joined(separator: " and ")) \(verb) missing or unreadable. Your current archive is unchanged."
+        }
+    }
+
     public enum Error: Swift.Error, Equatable {
         case newerSchema(String)
         case notAnArchive
@@ -95,25 +111,30 @@ public enum Backup {
         let dbCopy = work.appending(path: databaseName)
         let (sessions, memories) = try copyDatabase(from: appDir.appending(path: databaseName), to: dbCopy, database: database)
 
-        var audioFiles = 0
+        progress("Checking recordings and photos…")
+        let inventory = try BackupValidation.inspect(database: dbCopy, media: appDir)
+        let audio = inventory.audio
+        let audioFiles = audio.count
         var audioBytes: Int64 = 0
         let audioDir = appDir.appending(path: audioDirectory)
-        let audio = ((try? fm.contentsOfDirectory(atPath: audioDir.path)) ?? []).filter { $0.hasSuffix(".m4a") }.sorted()
         for name in audio {
-            audioFiles += 1
-            audioBytes += Int64((try? fm.attributesOfItem(atPath: audioDir.appending(path: name).path)[.size] as? Int) ?? 0)
+            audioBytes += Int64(try audioDir.appending(path: name).resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
         }
         var photoBytes: Int64 = 0
         let photosDir = appDir.appending(path: photosDirectory)
-        let photos = ((try? fm.contentsOfDirectory(atPath: photosDir.path)) ?? []).filter { $0.hasSuffix(".jpg") }.sorted()
+        let photos = inventory.photos
         for name in photos {
-            photoBytes += Int64((try? fm.attributesOfItem(atPath: photosDir.appending(path: name).path)[.size] as? Int) ?? 0)
+            photoBytes += Int64(try photosDir.appending(path: name).resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
         }
         // Whole seconds: the manifest round-trips through ISO 8601 and must compare equal after.
         let created = Date(timeIntervalSince1970: Date.now.timeIntervalSince1970.rounded(.down))
-        let manifest = BackupManifest(appVersion: appVersion, schemaVersion: try schemaVersion(of: dbCopy), createdAt: created,
+        var manifest = BackupManifest(appVersion: appVersion, schemaVersion: try schemaVersion(of: dbCopy), createdAt: created,
                                       sessions: sessions, memories: memories, audioFiles: audioFiles, audioBytes: audioBytes,
                                       photoFiles: photos.count, photoBytes: photoBytes)
+        if !inventory.isComplete {
+            manifest.unreadableAudio = inventory.unreadableAudio
+            manifest.unreadablePhotos = inventory.unreadablePhotos
+        }
 
         progress(audioFiles == 1 ? "Packing 1 recording…" : "Packing \(audioFiles) recordings…")
         try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -171,7 +192,8 @@ public enum Backup {
 
     /// The manifest, without unpacking anything else.
     public static func inspect(_ archive: URL) throws -> BackupManifest {
-        guard let zip = try? Archive(url: archive, accessMode: .read), let entry = zip[manifestName] else { throw Error.notAnArchive }
+        guard let zip = try? Archive(url: archive, accessMode: .read), let entry = zip[manifestName],
+              entry.type == .file, entry.uncompressedSize <= 64 * 1024 else { throw Error.notAnArchive }
         var data = Data()
         _ = try zip.extract(entry) { data.append($0) }
         do { return try JSONDecoder.manifest.decode(BackupManifest.self, from: data) } catch { throw Error.notAnArchive }
@@ -203,7 +225,7 @@ public enum Backup {
         var reserved: URL?
         do {
             try fm.createDirectory(at: staging, withIntermediateDirectories: true)
-            try fm.unzipItem(at: archive, to: staging)
+            try unpack(archive, into: staging)
             // Never import another device's export receipt, even from a hand-edited archive.
             let receipt = staging.appending(path: BackupExport.receiptName)
             if fm.fileExists(atPath: receipt.path) { try fm.removeItem(at: receipt) }
@@ -217,8 +239,10 @@ public enum Backup {
                 try AudioLocation.applyBackupExclusion(to: folder)
             }
             guard fm.fileExists(atPath: staging.appending(path: databaseName).path) else { throw Error.incomplete }
-            // The copy must open before the phone's archive is touched.
-            _ = try DatabaseQueue(path: staging.appending(path: databaseName).path).read { try String.fetchOne($0, sql: "pragma schema_version") }
+            let inventory = try BackupValidation.inspect(database: staging.appending(path: databaseName), media: staging, manifest: manifest)
+            guard inventory.isComplete else {
+                throw IncompleteMedia(unreadableAudio: inventory.unreadableAudio, unreadablePhotos: inventory.unreadablePhotos)
+            }
             try? fm.removeItem(at: staging.appending(path: manifestName))
 
             // Dated to the second and never overwritten: a second restore the same day keeps the first copy.
@@ -234,6 +258,26 @@ public enum Backup {
         // The marker is written last: it exists only when the stage is complete and checked.
         try JSONEncoder.manifest.encode(manifest).write(to: marker, options: .atomic)
         return PendingRestore(manifest: manifest, safetyCopy: safety)
+    }
+
+    /// Restore only files in Lifeline's archive layout. Validate and extract the same entries.
+    /// Never follow a link, import a sidecar database, or let one entry overwrite another.
+    private static func unpack(_ file: URL, into staging: URL) throws {
+        let zip = try Archive(url: file, accessMode: .read)
+        let top = [databaseName, manifestName, pausesName, BackupExport.receiptName]
+        var names = Set<String>()
+        for entry in zip {
+            let path = entry.path
+            if entry.type == .directory, path == "\(audioDirectory)/" || path == "\(photosDirectory)/" { continue }
+            let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+            let media = parts.count == 2 && (parts[0] == audioDirectory || parts[0] == photosDirectory)
+                && !parts[1].isEmpty && !parts[1].hasPrefix(".")
+            guard entry.type == .file, top.contains(path) || media,
+                  !path.contains("\\"), !path.utf8.contains(0), names.insert(path.lowercased()).inserted
+            else { throw Error.notAnArchive }
+            let checksum = try zip.extract(entry, to: staging.appending(path: path))
+            guard checksum == entry.checksum else { throw Error.incomplete }
+        }
     }
 
     /// At launch, before the database opens: swaps the staged copy in, once. Whatever the phone

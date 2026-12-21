@@ -10,6 +10,8 @@ final class BackupViewModel {
     /// Keep the archive alive until that outcome arrives.
     var showingExporter = false
     private(set) var pendingExport: BackupExport?
+    private(set) var rescueWarning: String?
+    private(set) var savedRescueCopy = false
     private(set) var lastExport: BackupExport.Receipt?
     /// The copy the person picked, waiting on "Replace everything…?".
     var confirming: (url: URL, manifest: BackupManifest)?
@@ -48,9 +50,9 @@ final class BackupViewModel {
         guard canStart else { return }
         guard !isSessionLive() else { error = Self.liveSessionText; return }
         error = nil
+        savedRescueCopy = false
         progressText = "Copying your memories…"
         let root = deps.audioRoot, database = deps.database, photos = deps.photos
-        let skipPicker = deps.savesExportWithoutPicker
         Task.detached(priority: .userInitiated) { [weak self] in
             await Self.sweepPhotos(photos)
             do {
@@ -59,22 +61,46 @@ final class BackupViewModel {
                         if let self, self.progressText != nil { self.progressText = line }
                     }
                 }
-                // UI tests save a real second file in Documents without driving the system picker.
-                var saved: URL?
-                if skipPicker {
-                    let destination = try Backup.safetyCopyDirectory().appending(path: "Lifeline-\(UUID().uuidString).lifeline")
-                    try FileManager.default.copyItem(at: archive.file, to: destination)
-                    saved = destination
-                }
-                await MainActor.run {
-                    guard let self else { return }
-                    self.progressText = nil
-                    self.pendingExport = archive
-                    if let saved { self.finishExport(.success(saved)) }
-                    else { self.showingExporter = true }
-                }
+                await self?.prepared(archive)
             } catch {
-                await MainActor.run { self?.progressText = nil; self?.error = "Could not make a copy: \(error.localizedDescription)" }
+                await MainActor.run { self?.progressText = nil; self?.error = "Could not make a copy. \(error.localizedDescription)" }
+            }
+        }
+    }
+
+    private func prepared(_ archive: BackupExport) {
+        progressText = nil
+        pendingExport = archive
+        if archive.isComplete {
+            saveExport()
+            return
+        }
+        let audio = archive.unreadableAudio
+        let photos = archive.unreadablePhotos
+        var missing: [String] = []
+        if audio > 0 { missing.append(audio == 1 ? "1 recording" : "\(audio) recordings") }
+        if photos > 0 { missing.append(photos == 1 ? "1 photo" : "\(photos) photos") }
+        rescueWarning = "Lifeline couldn’t read \(missing.formatted(.list(type: .and))). A rescue copy saves what’s available. It’s incomplete and can’t replace your library."
+    }
+
+    func confirmRescueCopy() {
+        guard rescueWarning != nil else { return }
+        rescueWarning = nil
+        saveExport()
+    }
+
+    private func saveExport() {
+        guard let archive = pendingExport else { return }
+        guard deps.savesExportWithoutPicker else { showingExporter = true; return }
+        // The UI harness substitutes only the destination picker, after any rescue confirmation.
+        progressText = "Saving your copy…"
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let destination = try Backup.safetyCopyDirectory().appending(path: "\(UUID().uuidString)-\(archive.file.lastPathComponent)")
+                try FileManager.default.copyItem(at: archive.file, to: destination)
+                await self?.finishExport(.success(destination))
+            } catch {
+                await self?.finishExport(.failure(error))
             }
         }
     }
@@ -82,11 +108,17 @@ final class BackupViewModel {
     func finishExport(_ result: Result<URL, any Error>?) {
         guard let pendingExport else { return }
         self.pendingExport = nil
+        rescueWarning = nil
+        progressText = nil
         showingExporter = false
         do {
-            if let receipt = try pendingExport.finish(result) { lastExport = receipt }
+            if let receipt = try pendingExport.finish(result) {
+                lastExport = receipt
+            } else if case .success = result, !pendingExport.isComplete {
+                savedRescueCopy = true
+            }
         } catch {
-            if case .success = result {
+            if case .success = result, pendingExport.isComplete {
                 self.error = "Lifeline couldn’t record the export date. Check Files for the saved archive."
             } else {
                 self.error = "Could not save the archive. \(error.localizedDescription)"
@@ -99,6 +131,8 @@ final class BackupViewModel {
     func chose(_ url: URL) {
         guard canStart else { return }
         guard !isSessionLive() else { error = Self.liveSessionText; return }
+        savedRescueCopy = false
+        error = nil
         progressText = "Reading the copy…"
         Task.detached(priority: .userInitiated) { [weak self] in
             do {
@@ -122,7 +156,7 @@ final class BackupViewModel {
     func confirmRestore() {
         guard let confirming else { return }
         self.confirming = nil
-        progressText = "Saving a copy of what is on the phone…"
+        progressText = "Checking the copy and saving your current archive…"
         let root = deps.audioRoot, database = deps.database, photos = deps.photos
         Task.detached(priority: .userInitiated) { [weak self] in
             defer { try? FileManager.default.removeItem(at: confirming.url) }
@@ -139,7 +173,7 @@ final class BackupViewModel {
             } catch Backup.Error.newerSchema {
                 await MainActor.run { self?.progressText = nil; self?.error = "This copy was made by a newer version of Lifeline." }
             } catch {
-                await MainActor.run { self?.progressText = nil; self?.error = "Could not restore: \(error.localizedDescription)" }
+                await MainActor.run { self?.progressText = nil; self?.error = "Could not restore this copy. \(error.localizedDescription)" }
             }
         }
     }

@@ -58,7 +58,10 @@ final class SteadyUITests: XCTestCase {
 extension SteadyUITests {
     /// A fixture archive copied to a path the app can read.
     private func fixtureArchive(_ name: String) throws -> String {
-        let url = try XCTUnwrap(Bundle(for: SteadyUITests.self).url(forResource: name, withExtension: "lifeline"), "fixture \(name) in the UI test bundle")
+        let bundle = Bundle(for: SteadyUITests.self)
+        let url = try XCTUnwrap(bundle.url(forResource: name, withExtension: "lifeline")
+                               ?? bundle.url(forResource: name, withExtension: "lifeline", subdirectory: "Fixtures"),
+                               "fixture \(name) in the UI test bundle")
         let dest = FileManager.default.temporaryDirectory.appending(path: "restore-\(UUID().uuidString).lifeline")
         try FileManager.default.copyItem(at: url, to: dest)
         return dest.path
@@ -94,6 +97,55 @@ extension SteadyUITests {
     }
 
     @MainActor
+    func testRescueCopyRequiresConsentAndPreservesTheLastExport() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "lifeline-ui-\(UUID().uuidString)")
+        let app = launchToTimeline(arguments: ["-uiTesting-db", root.path, "-uiTesting-localOnly", "-uiTesting-noTranscript"])
+        app.startSession(review: false)
+        app.finishSession()
+        openSettings(app)
+        let save = app.buttons["settings.export"]
+        XCTAssertTrue(app.scrollIntoView(save))
+        save.tap()
+        let last = app.staticTexts["settings.lastExport"]
+        XCTAssertTrue(last.waitForExistence(timeout: 10))
+        // Compare the actual receipt since the relative date on screen changes as time passes.
+        let receipt = root.appending(path: "Lifeline/last-export.json")
+        let previous = try Data(contentsOf: receipt)
+        app.terminate()
+
+        // This seed adds one session without its audio to the otherwise complete library.
+        app.launchArguments.append("-uiTesting-seed")
+        app.launch()
+        openSettings(app)
+        XCTAssertTrue(app.scrollIntoView(save))
+        save.tap()
+        let warning = app.staticTexts["rescue.warning"]
+        XCTAssertTrue(warning.waitForExistence(timeout: 10))
+        XCTAssertTrue(warning.label.contains("1 recording") && warning.label.contains("can’t replace your library"), warning.label)
+        XCTAssertFalse(app.staticTexts["rescue.saved"].exists)
+        XCTAssertFalse(save.isEnabled)
+        let cancel = app.buttons["rescue.cancel"]
+        XCTAssertTrue(app.scrollIntoView(cancel))
+        cancel.tap()
+        XCTAssertTrue(warning.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["rescue.saved"].exists)
+        XCTAssertEqual(try Data(contentsOf: receipt), previous)
+        app.buttons["settings.done"].tap()
+
+        openSettings(app)
+        XCTAssertTrue(app.scrollIntoView(save))
+        save.tap()
+        let confirm = app.buttons["rescue.confirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.scrollIntoView(confirm))
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["rescue.saved"].waitForExistence(timeout: 10))
+        XCTAssertTrue(last.exists)
+        XCTAssertEqual(try Data(contentsOf: receipt), previous)
+        XCTAssertFalse(app.staticTexts["settings.backupError"].exists)
+    }
+
+    @MainActor
     func testRestoreFromACopyReplacesTheTimeline() throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: "lifeline-ui-\(UUID().uuidString)").path
         let archive = try fixtureArchive("fixture-v8")
@@ -118,40 +170,51 @@ extension SteadyUITests {
         again.launchArguments = ["-uiTesting", "-uiTesting-db", dir]
         again.launch()
         if again.buttons["firstOpen.context"].waitForExistence(timeout: 3) { again.skipFirstOpen() }   // the fixture has no profile row
-        XCTAssertTrue(again.buttons["home.start"].waitForExistence(timeout: 10))
+        XCTAssertTrue(again.waitHittable(again.buttons["home.start"], timeout: 10))
         let orange = again.buttons.matching(identifier: "timeline.memory").matching(NSPredicate(format: "label CONTAINS %@", "The orange house")).firstMatch
         XCTAssertTrue(again.reveal(orange), "the copy's memory is on the timeline")
         XCTAssertEqual(again.buttons.matching(identifier: "timeline.memory").matching(NSPredicate(format: "label CONTAINS %@", "The blue door")).count, 0, "the scripted memory is gone")
+        again.openSessions()
+        let row = again.buttons["home.sessionRow"].firstMatch
+        XCTAssertTrue(again.waitHittable(row, timeout: 5))
+        row.tap()
+        let play = again.buttons["recording.play"]
+        XCTAssertTrue(again.waitHittable(play, timeout: 5))
+        play.tap()
+        XCTAssertTrue(again.waitForLabel(play, "Pause recording"))
+        XCTAssertTrue(again.reveal(again.buttons["detail.segment"].firstMatch))
+        XCTAssertFalse(again.staticTexts["recording.error"].exists)
     }
 
     @MainActor
-    func testRestoreFromAnOlderCopyMigratesAndOpens() throws {
+    func testRestoreRefusesMissingAudioAndKeepsCurrentLibrary() throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: "lifeline-ui-\(UUID().uuidString)").path
         let archive = try fixtureArchive("fixture-v7-missing-audio")
-        let app = XCUIApplication()
-        app.launchArguments = ["-uiTesting", "-uiTesting-db", dir, "-uiTesting-restoreFrom", archive]
-        app.launch()
-        app.skipFirstOpen()
+        let app = launchToTimeline(arguments: ["-uiTesting-db", dir, "-uiTesting-restoreFrom", archive])
+        app.startSession()
+        let add = app.buttons["card.add"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 15))
+        add.tap()
+        app.finishSession()
         openSettings(app)
         XCTAssertTrue(app.reveal(app.buttons["settings.restore"]))
         app.buttons["settings.restore"].tap()
         XCTAssertTrue(app.staticTexts["restore.summary"].waitForExistence(timeout: 10))
         app.buttons["restore.confirm"].tap()
-        XCTAssertTrue(app.staticTexts["restore.relaunch"].waitForExistence(timeout: 20))
-        app.terminate()
-        let again = XCUIApplication()
-        again.launchArguments = ["-uiTesting", "-uiTesting-db", dir]
-        again.launch()
-        if again.buttons["firstOpen.context"].waitForExistence(timeout: 3) { again.skipFirstOpen() }
-        XCTAssertTrue(again.buttons["home.start"].waitForExistence(timeout: 10))
-        let canal = again.buttons.matching(identifier: "timeline.memory").matching(NSPredicate(format: "label CONTAINS %@", "The canal")).firstMatch
-        XCTAssertTrue(again.reveal(canal), "the older copy opened and migrated")
-        var tries = 0
-        while tries < 4 && canal.frame.maxY > again.buttons["home.start"].frame.minY - 8 { again.swipeUp(); tries += 1 }
-        canal.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.35)).tap()
-        XCTAssertTrue(again.buttons["memory.play"].firstMatch.waitForExistence(timeout: 5))
-        again.buttons["memory.play"].firstMatch.tap()
-        XCTAssertTrue(again.staticTexts["memory.error"].waitForExistence(timeout: 5), "a missing recording is said, not crashed on")
+        let error = app.staticTexts["settings.backupError"]
+        XCTAssertTrue(error.waitForExistence(timeout: 20))
+        XCTAssertTrue(error.label.contains("1 recording is missing or unreadable. Your current archive is unchanged."), error.label)
+        XCTAssertFalse(app.staticTexts["restore.relaunch"].exists)
+        XCTAssertTrue(app.buttons["settings.restore"].isEnabled)
+        app.buttons["settings.done"].tap()
+        app.openTab("Timeline")
+        let blue = app.buttons.matching(identifier: "timeline.memory").matching(NSPredicate(format: "label CONTAINS %@", "The blue door")).firstMatch
+        XCTAssertTrue(app.reveal(blue), "the original memory remains available")
+        app.openSessions()
+        let row = app.buttons["home.sessionRow"].firstMatch
+        XCTAssertTrue(app.waitHittable(row, timeout: 5))
+        row.tap()
+        XCTAssertTrue(app.waitHittable(app.buttons["recording.play"], timeout: 5), "the original recording is still playable")
     }
 }
 

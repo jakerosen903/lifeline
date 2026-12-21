@@ -9,6 +9,9 @@ public final class BackupExport: Sendable {
     }
 
     public let file: URL
+    public let unreadableAudio: Int
+    public let unreadablePhotos: Int
+    public var isComplete: Bool { unreadableAudio == 0 && unreadablePhotos == 0 }
     private let folder: URL
     private let root: URL
     private let bytes: Int64
@@ -32,13 +35,21 @@ public final class BackupExport: Sendable {
         let folder = fm.temporaryDirectory.appending(path: "lifeline-export-\(UUID().uuidString)", directoryHint: .isDirectory)
         let file = folder.appending(path: Backup.defaultFileName())
         do {
-            try Backup.export(root: root, appVersion: appVersion, to: file, database: database, progress: progress)
+            let manifest = try Backup.export(root: root, appVersion: appVersion, to: file, database: database, progress: progress)
+            unreadableAudio = manifest.unreadableAudio ?? 0
+            unreadablePhotos = manifest.unreadablePhotos ?? 0
             guard let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 else {
                 throw Backup.Error.incomplete
             }
             self.root = root
             self.folder = folder
-            self.file = file
+            if unreadableAudio == 0 && unreadablePhotos == 0 {
+                self.file = file
+            } else {
+                let rescue = folder.appending(path: "Lifeline-rescue-\(Backup.day(.now)).lifeline")
+                try fm.moveItem(at: file, to: rescue)
+                self.file = rescue
+            }
             self.bytes = Int64(size)
         } catch {
             try? fm.removeItem(at: folder)
@@ -53,6 +64,7 @@ public final class BackupExport: Sendable {
         guard let result else { return nil }
         let destination = try result.get()
         guard destination != file, FileManager.default.fileExists(atPath: file.path) else { throw Backup.Error.incomplete }
+        guard isComplete else { return nil }
         let receipt = Receipt(at: date, bytes: bytes)
         try JSONEncoder().encode(receipt).write(to: Self.receiptURL(under: root), options: .atomic)
         return receipt

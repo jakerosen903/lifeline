@@ -27,7 +27,7 @@ struct RecordingDeletionTests {
             row.verifiedDurationMs = 12_000
             row.landingChoiceMade = true
             try sessions.update(row)
-            try Data(Self.phrase.utf8).write(to: audio)
+            try BackupTone.write(to: audio, durationMs: 12_000)
         }
 
         var service: RecordingDeletion { RecordingDeletion(database: database, root: root) }
@@ -48,6 +48,7 @@ struct RecordingDeletionTests {
         defer { a.cleanup() }
         let preview = try a.service.preview(a.id)
         #expect(preview.durationMs == 12_000)
+        let bytes = try Data(contentsOf: a.audio)
         try a.database.writer.write { db in
             try db.execute(sql: """
                 CREATE TRIGGER reject_delete BEFORE INSERT ON recording_cleanup
@@ -57,7 +58,7 @@ struct RecordingDeletionTests {
         #expect(throws: DatabaseError.self) { try a.service.delete(preview) }
         #expect(try a.service.preview(a.id) == preview)
         #expect(try a.sessions.fetchSegment(a.segment.id)?.text == Archive.phrase)
-        #expect(try Data(contentsOf: a.audio) == Data(Archive.phrase.utf8))
+        #expect(try Data(contentsOf: a.audio) == bytes)
         #expect(try a.pending().isEmpty)
     }
 
