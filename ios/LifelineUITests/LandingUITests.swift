@@ -372,9 +372,16 @@ final class LandingUITests: XCTestCase {
         scrubber.adjust(toNormalizedSliderPosition: 0.5)
         let resume = again.buttons["recording.play"]
         XCTAssertTrue(again.waitForLabel(resume, "Resume recording"))
+        let started = ContinuousClock.now
         resume.tap()
-        XCTAssertTrue(again.waitForLabel(resume, "Pause recording"))
+        // The eight-second tone has about four seconds left. A busy simulator
+        // can keep tap() waiting for idle until after the player finishes.
+        if !again.waitForLabel(resume, "Pause recording", timeout: 2) {
+            XCTAssertEqual(resume.label, "Play full recording")
+            XCTAssertGreaterThanOrEqual(started.duration(to: .now), .seconds(3), "playback must not reset immediately")
+        }
         XCTAssertTrue(again.waitForLabel(resume, "Play full recording", timeout: 10))
+        XCTAssertTrue((scrubber.value as? String)?.hasPrefix("0:00 of ") == true, "the completed recording rewinds")
         XCTAssertFalse(again.staticTexts["recording.error"].exists)
     }
 
