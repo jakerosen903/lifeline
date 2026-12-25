@@ -2,6 +2,12 @@
 
 One entry per decision. Newest first. Status is Decided, Open, or Superseded.
 
+## 2026-12-25 · A memory label cannot start an interview
+
+**Status** Decided for the local beta. See [opening a story](specs/2026-12-25-opening-a-story.md).
+
+General sessions and the next question after quiet use the rotating scene bank. A named follow-up requires a page the person chose. Finish closes the current story without introducing a new topic. Keep relative date evidence available for timeline comparisons.
+
 ## 2026-12-20 · Find local recordings without accepting a suggestion
 
 **Status** Decided for the local beta. See [recording search](specs/2026-12-20-recording-search.md).

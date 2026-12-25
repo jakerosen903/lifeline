@@ -35,6 +35,22 @@ final class LandingUITests: XCTestCase {
     // MARK: - The session
 
     @MainActor
+    func testDateClueNeverBecomesTheClosingOrNextOpening() {
+        let app = launchToTimeline()
+        // Keeping the blue-door card leaves “before Maya climbed it” unresolved.
+        recordToLanding(app)
+        let closing = app.staticTexts["landing.closing"]
+        XCTAssertTrue(app.scrollIntoView(closing))
+        XCTAssertEqual(closing.label, "Thank you for today.")
+        app.buttons["landing.done"].tap()
+        app.startSession(review: false)
+        let prompt = app.staticTexts["session.prompt"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 10))
+        XCTAssertEqual(prompt.label, "What’s a meal you can still taste when you think about it?")
+        app.finishSession()
+    }
+
+    @MainActor
     func testFinishOpensTheLandingAtOnceAndDoneLands() {
         let app = launchToTimeline()
         app.startSession()
