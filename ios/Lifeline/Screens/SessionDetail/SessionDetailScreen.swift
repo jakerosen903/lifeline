@@ -7,19 +7,21 @@ struct SessionDetailScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var confirmingDelete = false
     private let onDeleted: (() -> Void)?
+    private let startMs: Milliseconds
     /// Made once per navigation: a parent that re-renders (the landing polls while sorting) must
     /// not swap the model, and with it the cards' touched state, under the person.
     @State private var viewModel: SessionDetailViewModel
 
-    init(session: Session, deps: Dependencies, onDeleted: (() -> Void)? = nil) {
+    init(session: Session, deps: Dependencies, startMs: Milliseconds = 0, onDeleted: (() -> Void)? = nil) {
         self.onDeleted = onDeleted
+        self.startMs = startMs
         _viewModel = State(initialValue: SessionDetailViewModel(session: session, deps: deps))
     }
 
     var body: some View {
         List {
             RecordingPlayerRow(session: viewModel.session, hasTranscript: !viewModel.segments.isEmpty,
-                               player: viewModel.player, deps: viewModel.deps)
+                               player: viewModel.player, deps: viewModel.deps, startMs: startMs)
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
             if viewModel.photoCard.card != nil {

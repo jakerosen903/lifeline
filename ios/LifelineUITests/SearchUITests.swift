@@ -116,6 +116,103 @@ final class SearchUITests: XCTestCase {
         XCTAssertFalse(app.buttons["search.result"].exists)
     }
 
+    // MARK: - Local recordings
+
+    @MainActor
+    private func launchLocal(_ arguments: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiTesting", "-uiTesting-localOnly"] + arguments
+        app.launch()
+        app.skipFirstOpen()
+        return app
+    }
+
+    @MainActor
+    private func showRecordings(_ app: XCUIApplication) {
+        let scope = app.buttons["Recordings"].firstMatch
+        XCTAssertTrue(app.waitHittable(scope, timeout: 10))
+        scope.tap()
+    }
+
+    @MainActor
+    func testRecordingSearchCuesLocalTranscriptWithoutAutoplay() {
+        let app = launchLocal()
+        app.startSession()
+        let second = app.staticTexts.matching(identifier: "session.segment").matching(NSPredicate(format: "label CONTAINS '1998'")).firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 10))
+        app.finishSession()
+        app.search("1998")
+        XCTAssertTrue(app.staticTexts["search.none"].waitForExistence(timeout: 5), "Library only searches kept memories and names")
+        showRecordings(app)
+        let hit = app.buttons["search.recording"].firstMatch
+        XCTAssertTrue(app.waitHittable(hit, timeout: 5))
+        let detail = hit.value as? String ?? ""
+        XCTAssertTrue(detail.contains("1998") && detail.contains("0:05"), detail)
+        XCTAssertFalse(hit.label.isEmpty, "the recording date is announced")
+        XCTAssertGreaterThanOrEqual(hit.frame.height, 44)
+        hit.tap()
+        let play = app.buttons["recording.play"]
+        XCTAssertTrue(app.waitHittable(play, timeout: 10))
+        XCTAssertEqual(play.label, "Play from 0:05", "opening the match does not play it")
+        let position = app.sliders["recording.seek"].value as? String ?? ""
+        XCTAssertTrue(position.hasPrefix("0:05 of "), position)
+        play.tap()
+        XCTAssertTrue(app.waitForLabel(play, "Pause recording"))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(hit.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.searchFields.firstMatch.value as? String, "1998")
+        app.clearSearch()
+        app.search("1998 house")
+        XCTAssertTrue(app.staticTexts["search.recordings.none"].waitForExistence(timeout: 5), "words in different segments do not match together")
+        XCTAssertFalse(hit.exists)
+    }
+
+    @MainActor
+    func testRecordingBrowserIncludesAudioOnlyAndRefreshesAfterDelete() {
+        let app = launchLocal(["-uiTesting-noTranscript"])
+        app.startSession(review: false)
+        app.finishSession()
+        app.openSearch()
+        showRecordings(app)
+        let hit = app.buttons["search.recording"].firstMatch
+        XCTAssertTrue(app.waitHittable(hit, timeout: 5))
+        XCTAssertTrue((hit.value as? String)?.contains("No transcript yet") == true)
+        hit.tap()
+        XCTAssertTrue(app.staticTexts["recording.noTranscript"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["recording.play"].label, "Play full recording")
+        app.buttons["detail.delete"].tap()
+        let confirm = app.buttons["recording.delete.confirm"]
+        XCTAssertTrue(app.waitHittable(confirm, timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["search.recordings.none"].waitForExistence(timeout: 10))
+        XCTAssertFalse(hit.exists)
+    }
+
+    @MainActor
+    func testHiddenRecordingDoesNotAppearInSearch() {
+        let app = launchLocal()
+        app.search("blue door")
+        showRecordings(app)
+        let none = app.staticTexts["search.recordings.none"]
+        XCTAssertTrue(none.waitForExistence(timeout: 5))
+        if app.keyboards.count > 0 { app.dismissSearchKeyboard() }
+        app.startSession()
+        XCTAssertTrue(app.staticTexts["session.segment"].firstMatch.waitForExistence(timeout: 10))
+        app.buttons["session.finish"].tap()
+        let hide = app.buttons["landing.hide"]
+        XCTAssertTrue(hide.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.scrollIntoView(hide))
+        hide.tap()
+        XCTAssertTrue(app.waitHittable(app.searchFields.firstMatch, timeout: 10))
+        XCTAssertTrue(app.waitForLabel(none, "No matching recordings"))
+        app.clearSearch()
+        XCTAssertTrue(app.waitForLabel(none, "No visible recordings"))
+        XCTAssertFalse(app.buttons["search.recording"].firstMatch.exists)
+        app.leaveSearch()
+        app.openSessions()
+        XCTAssertTrue(app.buttons["home.sessionRow"].firstMatch.waitForExistence(timeout: 5), "the hidden recording still exists")
+    }
+
     // MARK: - Memories (Task 6)
 
     @MainActor

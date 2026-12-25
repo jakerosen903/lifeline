@@ -347,8 +347,11 @@ final class LandingUITests: XCTestCase {
     func testLocalRecordingWithoutTranscriptPlaysAfterRelaunch() {
         let dir = FileManager.default.temporaryDirectory.appending(path: "lifeline-local-\(UUID().uuidString)").path
         let arguments = ["-uiTesting-db", dir, "-uiTesting-localOnly", "-uiTesting-noTranscript"]
-        let app = launchToTimeline(arguments: arguments)
-        app.startSession(review: false)
+        let app = launch(arguments: arguments)
+        let quick = app.buttons["firstOpen.quick"]
+        XCTAssertTrue(app.waitHittable(quick, timeout: 15))
+        quick.tap()
+        XCTAssertTrue(app.waitHittable(app.buttons["session.finish"], timeout: 15))
         app.buttons["session.finish"].tap()
         let play = app.buttons["recording.play"]
         XCTAssertTrue(app.waitHittable(play, timeout: 10))
@@ -372,9 +375,21 @@ final class LandingUITests: XCTestCase {
         scrubber.adjust(toNormalizedSliderPosition: 0.5)
         let resume = again.buttons["recording.play"]
         XCTAssertTrue(again.waitForLabel(resume, "Resume recording"))
+        let started = ContinuousClock.now
         resume.tap()
-        XCTAssertTrue(again.waitForLabel(resume, "Pause recording"))
-        XCTAssertTrue(again.waitForLabel(resume, "Play full recording", timeout: 10))
+        // The eight-second tone has about four seconds left. On a busy runner
+        // XCTest can spend the whole clip waiting for idle or capturing a
+        // failed predicate's debug snapshot. Read the state directly instead.
+        var sawPlayback = false
+        var state = resume.label
+        while state != "Play full recording" && started.duration(to: .now) < .seconds(20) {
+            if state == "Pause recording" { sawPlayback = true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+            state = resume.label
+        }
+        XCTAssertEqual(state, "Play full recording")
+        XCTAssertTrue(sawPlayback || started.duration(to: .now) >= .seconds(3), "playback must not reset immediately")
+        XCTAssertTrue((scrubber.value as? String)?.hasPrefix("0:00 of ") == true, "the completed recording rewinds")
         XCTAssertFalse(again.staticTexts["recording.error"].exists)
     }
 

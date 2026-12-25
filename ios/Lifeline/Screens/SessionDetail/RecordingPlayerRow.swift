@@ -10,6 +10,8 @@ struct RecordingPlayerRow: View {
     let deps: Dependencies
     /// Only Finish shows a success headline. Both screens call out partial or unreadable files.
     var landingHeadline: String?
+    /// A search match cues the scrubber. Only a tap on Play activates audio output.
+    var startMs: Milliseconds = 0
 
     private struct Recording: Sendable {
         let url: URL
@@ -76,6 +78,7 @@ struct RecordingPlayerRow: View {
         let playing = player.isPlayingRecording
         let label: String
         if playing { label = "Pause recording" }
+        else if pausedAt > 0 && pausedAt == startMs { label = "Play from \(Format.duration(ms: pausedAt))" }
         else if pausedAt > 0 && pausedAt < recording.duration { label = "Resume recording" }
         else { label = partial ? "Play saved part" : "Play full recording" }
         return VStack(alignment: .leading, spacing: 0) {
@@ -126,6 +129,7 @@ struct RecordingPlayerRow: View {
             return Recording(url: url, duration: duration, recovered: recovered)
         }.value
         guard !Task.isCancelled else { return }
+        if let result, startMs > 0, startMs < result.duration { pausedAt = startMs }
         recording = result
         unavailable = result == nil
     }

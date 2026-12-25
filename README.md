@@ -2,7 +2,7 @@
 
 A voice-first app: you tell stories from your life, a timeline fills in, and over time it becomes a replayable autobiography in your own voice. Later, family members' timelines can be shared and fused, memory by memory.
 
-**Local recording beta.** The iOS app saves the original on this phone. Play it after Finish or from Sessions, even without a transcript. Remote AI and automatic sorting are off. See the [beta scope and device checks](docs/specs/2026-12-20-local-beta.md).
+**Local recording beta.** The iOS app saves the original on this phone. Play it after Finish or from Sessions, even without a transcript. In [Search → Recordings](docs/specs/2026-12-20-recording-search.md), browse by date or find words you said. Remote AI and automatic sorting are off. See the [beta scope and device checks](docs/specs/2026-12-20-local-beta.md).
 
 New here? Do **First-time setup** below, then read `CONTRIBUTING.md` and `docs/GOOD_FIRST_TASKS.md`. Before you change anything, read `docs/PRINCIPLES.md`. It is the source of truth.
 

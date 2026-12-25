@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Search, pushed from any tab's Search button (ruling R4): the system's search field, always on screen,
 /// then the results grouped by kind (decision 11).
-/// An empty field shows one quiet line and nothing else (P9, decision 20).
+/// An empty library query shows a single prompt. Recordings can also be browsed by date.
 struct SearchScreen: View {
     /// Created once per presentation: a parent re-render must not reset the query.
     @State private var viewModel: SearchViewModel
@@ -29,6 +29,8 @@ struct SearchScreen: View {
         List {
             if let error = viewModel.error {
                 line(error, identifier: "search.error")
+            } else if viewModel.scope == .recordings {
+                recordings
             } else if let results = viewModel.results {
                 group(.person, results.people)
                 group(.place, results.places)
@@ -45,17 +47,30 @@ struct SearchScreen: View {
         .linenBackground()
         .navigationTitle("Search")
         .searchable(text: $viewModel.query, isPresented: $isActive, placement: .navigationBarDrawer(displayMode: .always),
-                    prompt: "Memories, people, places, things")
+                    prompt: Text(viewModel.scope == .library ? "Memories, people, places, things" : "Words in recordings"))
+        .searchScopes($viewModel.scope, activation: .onSearchPresentation) {
+            Text("Library").tag(SearchViewModel.Scope.library)
+            Text("Recordings").tag(SearchViewModel.Scope.recordings)
+        }
+        .navigationDestination(isPresented: Binding(get: { viewModel.selectedRecording != nil },
+                                                    set: { if !$0 { viewModel.selectedRecording = nil } })) {
+            if let selection = viewModel.selectedRecording {
+                SessionDetailScreen(session: selection.session, deps: viewModel.deps, startMs: selection.startMs)
+            }
+        }
         // Outside `searchable`, so the field reads them: names get "corrected" (decision 19).
         .autocorrectionDisabled()
         .textInputAutocapitalization(.never)
-        // A row hidden or deleted in another tab still shows here until this read returns: a known cost, not filtered.
         .onAppear {
             isVisible = true
             viewModel.refresh()
             if !hasActivated { hasActivated = true; isActive = true }
         }
-        .onDisappear { isVisible = false; isClosing = false }
+        .onDisappear {
+            isVisible = false
+            isClosing = false
+            viewModel.cancelRead()
+        }
         // "Close" ends the search, and the search is the whole screen: one tap leads back to the tab (ruling R5).
         .onChange(of: isActive) { wasActive, active in isClosing = isVisible && wasActive && !active }
         // A pop asked for while the bar redraws is dropped (iOS 26.3 simulator, after Return: 50 ms too soon, 500 ms works).
@@ -72,7 +87,33 @@ struct SearchScreen: View {
         }
         // A session started from this tab lands under a cover; when it closes, read what it added.
         .onChange(of: home?.coverClosings) { if isVisible { viewModel.refresh() } }
-        .onReceive(NotificationCenter.default.publisher(for: .recordingDeleted)) { _ in viewModel.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: .recordingDeleted)) { _ in
+            if isVisible { viewModel.refresh() } else { viewModel.cancelRead() }
+        }
+    }
+
+    @ViewBuilder private var recordings: some View {
+        if let hits = viewModel.recordings {
+            if hits.isEmpty {
+                let browsing = viewModel.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(browsing ? "No visible recordings" : "No matching recordings")
+                        .font(.headline).foregroundStyle(Theme.ink)
+                        .accessibilityIdentifier("search.recordings.none")
+                    if !browsing {
+                        Text("Search checks visible transcripts on this device. Clear the search to browse recordings by date.")
+                            .font(.footnote).foregroundStyle(Theme.secondaryText)
+                    }
+                }
+                .listRowBackground(Color.clear)
+            } else {
+                ForEach(hits) { hit in
+                    SearchRecordingRow(hit: hit) { viewModel.open(hit) }
+                }
+            }
+        } else {
+            ProgressView("Searching recordings…").listRowBackground(Color.clear)
+        }
     }
 
     /// One kind's results under its heading. A kind with no result shows nothing, not an empty heading.
@@ -125,5 +166,44 @@ struct SearchScreen: View {
             .foregroundStyle(Theme.secondaryText)
             .listRowBackground(Color.clear)
             .accessibilityIdentifier(identifier)
+    }
+}
+
+private struct SearchRecordingRow: View {
+    let hit: RecordingHit
+    let open: () -> Void
+
+    private var detail: String {
+        if hit.excerpt != nil { return "Match at \(Format.duration(ms: hit.startMs))" }
+        var parts: [String] = []
+        if let ms = hit.session.verifiedDurationMs { parts.append(Format.duration(ms: ms)) }
+        if !hit.hasTranscript { parts.append("No transcript yet") }
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        let date = hit.session.startedAt.formatted(date: .long, time: .shortened)
+        Button(action: open) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(date).font(.system(.headline, design: .serif)).foregroundStyle(Theme.ink)
+                    if !detail.isEmpty {
+                        Text(detail).font(.footnote.weight(.semibold)).monospacedDigit().foregroundStyle(Theme.ochreText)
+                    }
+                    if let excerpt = hit.excerpt {
+                        Text(verbatim: excerpt).font(.subheadline).foregroundStyle(Theme.secondaryText)
+                    }
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.secondaryText)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(date)
+        .accessibilityValue([detail, hit.excerpt].compactMap { $0 }.joined(separator: ". "))
+        .accessibilityHint(hit.excerpt == nil ? "Opens the recording." : "Opens the recording at the match.")
+        .accessibilityIdentifier("search.recording")
     }
 }
