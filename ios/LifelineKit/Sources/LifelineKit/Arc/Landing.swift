@@ -56,11 +56,9 @@ public enum Landing {
         pendingSegments > 0 ? "Still sorting: \(pendingSegments) more" : nil
     }
 
-    /// Neutral after a heavy session; otherwise the top open question, phrased as an opener.
-    public static func closingLine(topCuriosity: CuriosityItem?, heavy: Bool) -> String {
-        if heavy { return "Thank you. That's enough for today." }
-        if let topCuriosity { return "Next time, if you like: \(OpeningChooser.phrase(for: topCuriosity))" }
-        return "Thank you for today."
+    /// Finish closes the current story without pulling a new topic from the archive.
+    public static func closingLine(heavy: Bool) -> String {
+        heavy ? "Thank you. That's enough for today." : "Thank you for today."
     }
 
     public static func isFirstSession(sessionCount: Int) -> Bool { sessionCount == 1 }

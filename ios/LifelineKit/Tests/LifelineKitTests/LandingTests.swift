@@ -40,11 +40,9 @@ private func possible(_ title: String, quote: String, in seg: Segment) -> (Candi
     #expect(Landing.stillSorting(pendingSegments: 3) == "Still sorting: 3 more")
 }
 
-@Test func closingLineNeutralWhenHeavy() {
-    let item = CuriosityItem(id: .init(), kind: .droppedThread, text: "the summer in Fresno", payoffCount: 2, status: .open, sourceMemoryID: nil, targetMemoryID: nil)
-    #expect(Landing.closingLine(topCuriosity: item, heavy: true) == "Thank you. That's enough for today.")
-    #expect(Landing.closingLine(topCuriosity: item, heavy: false) == "Next time, if you like: You mentioned “the summer in Fresno”. Tell me about that.")
-    #expect(Landing.closingLine(topCuriosity: nil, heavy: false) == "Thank you for today.")
+@Test func closingLineLeavesTheNextTopicOpen() {
+    #expect(Landing.closingLine(heavy: true) == "Thank you. That's enough for today.")
+    #expect(Landing.closingLine(heavy: false) == "Thank you for today.")
 }
 
 @Test func firstSessionVariant() {

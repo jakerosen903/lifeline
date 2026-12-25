@@ -88,12 +88,17 @@ struct Dependencies {
         return (try? SortingStatus.current(store: extractionStore, reporter: reporter, hasKey: true)) ?? .empty
     }
 
-    /// A fresh question for the next session: an open thread first, then the bank without repeats.
+    /// Only a session started from a page needs that page’s open questions.
     func opening(photo: PhotoID? = nil, subject: SessionSubject? = nil) -> Opening {
         let bank = (try? PromptBank.load()) ?? []
-        let curiosity = (try? extractionStore.curiosity.open()) ?? []
+        let curiosity: [CuriosityItem]
+        if photo == nil, let subject, !subject.excludedFromAI {
+            curiosity = (try? extractionStore.curiosity.open()) ?? []
+        } else {
+            curiosity = []
+        }
         let used = (try? promptLog.lastUsed()) ?? [:]
-        return OpeningChooser.choose(photo: photo, subject: subject, curiosity: curiosity, bank: bank, lastUsed: used, now: .now)
+        return OpeningChooser.choose(photo: photo, subject: subject, curiosity: curiosity, bank: bank, lastUsed: used)
     }
 
     func audioURL(for id: SessionID) throws -> URL {

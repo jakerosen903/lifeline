@@ -289,7 +289,9 @@ final class SessionViewModel: Identifiable {
     /// "If you like: …" taken: it becomes the question on screen.
     func takeNextPrompt() {
         guard let nextPrompt else { return }
+        opening.alternates.removeAll { $0.logID == nextPrompt.logID }
         opening.alternates.insert(opening.main, at: 0)
+        opening.alternates = Array(opening.alternates.prefix(3))
         opening.main = nextPrompt
         self.nextPrompt = nil
     }

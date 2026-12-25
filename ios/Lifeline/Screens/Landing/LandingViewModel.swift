@@ -86,7 +86,7 @@ final class LandingViewModel: Identifiable {
                 || SessionWeight.of(log: (try? SessionArc.decode(session.stageLog)) ?? [])
             let pending = deps.allowsProcessing ? segments.filter { $0.status == .pending }.count : 0
             stillSorting = Landing.stillSorting(pendingSegments: pending)
-            closingLine = Landing.closingLine(topCuriosity: try store.curiosity.open().first, heavy: heavy)
+            closingLine = Landing.closingLine(heavy: heavy)
             isFirst = Landing.isFirstSession(sessionCount: try store.sessions.listSessions().count)
             photoCard.refresh()
             error = nil

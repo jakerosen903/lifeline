@@ -59,14 +59,13 @@ import Testing
             "a thing with nothing said about it does not ask either")
 }
 
-@Test func datedQuestionsOutrankEntityQuestions() {
+@Test func unselectedTopicsCannotLeadEvenWhenTheBankIsMissing() {
     let dated = CuriosityItem(id: .init(), kind: .unresolvedAnchor, text: "Zebra summer", payoffCount: 1, status: .open, sourceMemoryID: nil, targetMemoryID: nil)
     let entity = CuriosityItem(id: .init(), kind: .ideaWithoutMoment, text: "Is there a moment that brought that to mind?", payoffCount: 1, status: .open,
                                sourceMemoryID: nil, targetMemoryID: nil, entityID: EntityID())
-    let opening = OpeningChooser.choose(curiosity: [entity, dated], bank: [], lastUsed: [:], now: .now)
-    #expect(opening.main == .curiosity(dated, text: "Tell me about Zebra summer."))
-    let alone = OpeningChooser.choose(curiosity: [entity], bank: [], lastUsed: [:], now: .now)
-    #expect(alone.main == .curiosity(entity, text: "Is there a moment that brought that to mind?"), "the question is asked as written")
+    let opening = OpeningChooser.choose(curiosity: [entity, dated], bank: [], lastUsed: [:])
+    #expect(opening.main.logID == "house")
+    #expect(opening.alternates.isEmpty)
 }
 
 // PC-b, PB10: a question goes to the interviewer's model, so a person is named only by a name the owner said.
