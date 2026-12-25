@@ -189,6 +189,7 @@ final class TimelineUITests: XCTestCase {
         XCTAssertTrue(app.reveal(reset))
         reset.tap()
         app.buttons["settings.done"].tap()
+        app.openTab("Timeline")
         app.previewQuestion()
         XCTAssertEqual(preview.label, first)
     }
