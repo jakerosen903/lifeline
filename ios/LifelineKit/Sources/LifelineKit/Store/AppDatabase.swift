@@ -36,6 +36,8 @@ extension Session: FetchableRecord, PersistableRecord {
         case stageLog = "stage_log", landingChoiceMade = "landing_choice_made", kind, hiddenFromTimeline = "hidden_from_timeline"
         case subjectEntityID = "subject_entity_id", subjectPhotoID = "subject_photo_id", startedFrom = "started_from"
         case photoPagesDone = "photo_pages_done"
+        case audioOutcome = "audio_outcome", verifiedDurationMs = "verified_duration_ms"
+        case transcriptionUnavailable = "transcription_unavailable"
     }
 }
 

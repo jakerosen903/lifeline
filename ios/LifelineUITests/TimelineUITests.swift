@@ -89,13 +89,38 @@ final class TimelineUITests: XCTestCase {
         app.swipeDown(); app.swipeDown()
         let question = app.otherElements["timeline.question"]
         XCTAssertTrue(reveal(question, in: app), "the timeline asks the one question it can")
-        XCTAssertTrue(app.staticTexts["Was this the same year as Maya climbed it?"].exists)
-        app.buttons["refine.choice"].firstMatch.tap()   // Yes (1998)
+        XCTAssertTrue(app.staticTexts["When was this compared with “Maya climbed it” in 1998?"].exists)
+        let sameYear = app.buttons["refine.choice.in"]
+        XCTAssertTrue(app.scrollIntoView(sameYear))
+        XCTAssertEqual(sameYear.label, "In 1998")
+        XCTAssertTrue(app.buttons["refine.choice.before"].exists)
+        XCTAssertFalse(app.buttons["refine.choice.after"].exists, "the current guess ends in 1998")
+        sameYear.tap()
         app.swipeDown(); app.swipeDown()
         let blueDoor = app.buttons.matching(identifier: "timeline.memory").matching(NSPredicate(format: "label CONTAINS %@", "The blue door")).firstMatch
         XCTAssertTrue(reveal(blueDoor, in: app))
         XCTAssertTrue(blueDoor.label.contains("1998") && !blueDoor.label.contains("around") && !blueDoor.label.contains("sometime"), blueDoor.label)
         XCTAssertFalse(app.otherElements["timeline.question"].exists, "the answered question goes away")
+    }
+
+    @MainActor
+    func testUnsureDismissesTheQuestionWithoutConfirmingTheDate() {
+        let app = launchToTimeline()
+        record(app, accept: 2)
+        openStory(app)
+        let door = app.buttons.matching(identifier: "timeline.memory").matching(NSPredicate(format: "label CONTAINS %@", "The blue door")).firstMatch
+        XCTAssertTrue(reveal(door, in: app))
+        let before = door.label
+        XCTAssertTrue(before.contains("sometime"), before)
+        app.swipeDown(); app.swipeDown()
+        let unsure = app.buttons["refine.keep"]
+        XCTAssertTrue(app.scrollIntoView(unsure))
+        XCTAssertEqual(unsure.label, "I’m not sure")
+        unsure.tap()
+        XCTAssertTrue(unsure.waitForNonExistence(timeout: 3))
+        app.swipeDown(); app.swipeDown()
+        XCTAssertTrue(reveal(door, in: app))
+        XCTAssertEqual(door.label, before)
     }
 
     @MainActor

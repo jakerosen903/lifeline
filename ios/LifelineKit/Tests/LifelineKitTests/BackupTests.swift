@@ -415,8 +415,65 @@ private func stagedRestore() throws -> (target: Root, documents: URL) {
         for name in ["Lifeline-2026-10-24.lifeline", "Lifeline-2026-10-23.lifeline", "restore-1.lifeline", "notes.txt"] {
             try Data("x".utf8).write(to: tmp.appending(path: name))
         }
-        #expect(Backup.removeTemporaryExports(in: tmp) == 2)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: tmp.path).sorted() == ["notes.txt", "restore-1.lifeline"], "only the app's export files go")
+        let work = tmp.appending(path: "lifeline-export-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        try Data("partial".utf8).write(to: work.appending(path: "unfinished.partial"))
+        try Data("x".utf8).write(to: tmp.appending(path: "lifeline-export-notes.txt"))
+        #expect(Backup.removeTemporaryExports(in: tmp) == 3)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: tmp.path).sorted() == ["lifeline-export-notes.txt", "notes.txt", "restore-1.lifeline"])
+    }
+
+    @Test func onlySavingToFilesUpdatesTheExportReceipt() throws {
+        let phone = try Root()
+        let fm = FileManager.default
+        let archive = try BackupExport(root: phone.url, appVersion: "1.0", database: phone.db)
+        #expect(BackupExport.lastReceipt(under: phone.url) == nil)
+        let saved = try docs().appending(path: archive.file.lastPathComponent)
+        try fm.copyItem(at: archive.file, to: saved)
+        let now = Date(timeIntervalSince1970: 100)
+        let receipt = try #require(try archive.finish(.success(saved), at: now))
+        #expect(receipt.at == now)
+        let size = try Data(contentsOf: saved).count
+        #expect(receipt.bytes == Int64(size))
+        #expect(BackupExport.lastReceipt(under: phone.url) == receipt)
+        #expect(!fm.fileExists(atPath: archive.file.path))
+        #expect(try Backup.inspect(saved).sessions == 2)
+
+        let cancelled = try BackupExport(root: phone.url, appVersion: "1.0", database: phone.db)
+        let failed = try BackupExport(root: phone.url, appVersion: "1.0", database: phone.db)
+        #expect(cancelled.file != failed.file)
+        #expect(try cancelled.finish(nil) == nil)
+        #expect(BackupExport.lastReceipt(under: phone.url) == receipt)
+        #expect(!fm.fileExists(atPath: cancelled.file.path))
+        #expect(fm.fileExists(atPath: failed.file.path))
+        #expect(throws: CocoaError.self) { try failed.finish(.failure(CocoaError(.fileWriteOutOfSpace))) }
+        #expect(BackupExport.lastReceipt(under: phone.url) == receipt)
+        #expect(!fm.fileExists(atPath: failed.file.path))
+        #expect(fm.fileExists(atPath: saved.path))
+    }
+
+    @Test func theExportReceiptIsLocalToTheCurrentArchive() throws {
+        let phone = try Root()
+        let documents = try docs()
+        let archive = try BackupExport(root: phone.url, appVersion: "1.0", database: phone.db)
+        let saved = documents.appending(path: archive.file.lastPathComponent)
+        try FileManager.default.copyItem(at: archive.file, to: saved)
+        _ = try archive.finish(.success(saved))
+        let pending = try Backup.stage(saved, root: phone.url, appVersion: "1.0", database: phone.db, safetyCopyDirectory: documents)
+        #expect(try !Backup.entryNames(of: pending.safetyCopy).contains(BackupExport.receiptName))
+        #expect(BackupExport.lastReceipt(under: phone.url) != nil)
+        #expect(try Backup.applyPendingRestore(root: phone.url, safetyCopyDirectory: documents))
+        #expect(BackupExport.lastReceipt(under: phone.url) == nil)
+    }
+
+    @Test func closingSettingsWithoutPresentingFilesDiscardsTheTemporaryCopy() throws {
+        let phone = try Root()
+        var pending: BackupExport? = try BackupExport(root: phone.url, appVersion: "1.0", database: phone.db)
+        let file = try #require(pending?.file)
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        pending = nil
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        #expect(BackupExport.lastReceipt(under: phone.url) == nil)
     }
 
     @Test func copiesWrittenToDocumentsStayOutOfCloudBackup() throws {

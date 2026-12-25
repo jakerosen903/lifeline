@@ -14,6 +14,7 @@ final class LandingViewModel: Identifiable {
     var heavy: Bool { weight.heavy }
     var presentDanger: Bool { weight.presentDanger }
     private(set) var rows: [LandingRow] = []
+    private(set) var hasTranscript = false
     private(set) var more = 0
     private(set) var stillSorting: String?
     private(set) var closingLine = ""
@@ -69,6 +70,7 @@ final class LandingViewModel: Identifiable {
             let store = deps.extractionStore
             session = try store.sessions.fetch(session.id) ?? session
             let segments = try store.sessions.segments(in: session.id)
+            hasTranscript = !segments.isEmpty
             // A telling merged into an older memory is a kept moment of this session too (M4.1).
             let kept = try store.memories.spans(in: session.id)
             let possible = try store.candidates.pending(in: session.id).compactMap { candidate -> (Candidate, MemoryOut)? in
@@ -82,7 +84,7 @@ final class LandingViewModel: Identifiable {
             weight = liveWeight
                 || SessionWeight.of(candidates: try store.candidates.candidates(in: session.id))
                 || SessionWeight.of(log: (try? SessionArc.decode(session.stageLog)) ?? [])
-            let pending = segments.filter { $0.status == .pending }.count
+            let pending = deps.allowsProcessing ? segments.filter { $0.status == .pending }.count : 0
             stillSorting = Landing.stillSorting(pendingSegments: pending)
             closingLine = Landing.closingLine(topCuriosity: try store.curiosity.open().first, heavy: heavy)
             isFirst = Landing.isFirstSession(sessionCount: try store.sessions.listSessions().count)
@@ -150,10 +152,10 @@ final class LandingViewModel: Identifiable {
 
     // MARK: - Playback
 
-    func isPlaying(_ row: LandingRow) -> Bool { player.playingRange == row.play && player.isPlaying }
+    func isPlaying(_ row: LandingRow) -> Bool { !player.isPlayingRecording && player.playingRange == row.play && player.isPlaying }
 
     func toggle(_ row: LandingRow) {
-        if player.playingRange == row.play, player.isPlaying { player.stop(); return }
+        if isPlaying(row) { player.stop(); return }
         do {
             try deps.activatePlayback()
             try player.play(url: try deps.audioURL(for: session), range: row.play)
@@ -175,7 +177,8 @@ final class LandingViewModel: Identifiable {
 
     /// After the confirmation. The worker drops its pending work first, then the file and rows go.
     func deleteToday() async {
-        await deps.worker.cancel(session: session.id)
+        player.stop()
+        await deps.worker?.cancel(session: session.id)
         do {
             try deps.actions.deleteSession(session.id, audioURL: try deps.audioURL(for: session))
             // The dialog may have said "Its photo goes too.": the session's row is gone now, so the library's sweep takes the photo.
@@ -186,7 +189,6 @@ final class LandingViewModel: Identifiable {
             return
         }
         poll?.cancel()
-        player.stop()
         finished = false
     }
 

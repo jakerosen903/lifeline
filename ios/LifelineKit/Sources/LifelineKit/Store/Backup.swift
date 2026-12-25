@@ -47,15 +47,18 @@ public enum Backup {
         "Lifeline-\(Self.day(now)).lifeline"
     }
 
-    /// Export files left in the temporary folder (a share sheet the app never saw close, a kill
-    /// mid-share): each is a full copy of every transcript and recording, so launch removes them.
-    /// Returns how many went.
+    /// At launch, discard abandoned database snapshots, pending exports and the temporary
+    /// files left by the old share sheet. Each can contain the person's entire archive.
     @discardableResult
     public static func removeTemporaryExports(in directory: URL = FileManager.default.temporaryDirectory) -> Int {
         let fm = FileManager.default
         let names = (try? fm.contentsOfDirectory(atPath: directory.path)) ?? []
         var removed = 0
-        for name in names where name.hasPrefix("Lifeline-") && name.hasSuffix(".lifeline") {
+        let prefix = "lifeline-export-"
+        for name in names {
+            let workFolder = name.hasPrefix(prefix) && UUID(uuidString: String(name.dropFirst(prefix.count))) != nil
+            let oldExport = name.hasPrefix("Lifeline-") && name.hasSuffix(".lifeline")
+            guard workFolder || oldExport else { continue }
             if (try? fm.removeItem(at: directory.appending(path: name))) != nil { removed += 1 }
         }
         return removed
@@ -197,6 +200,9 @@ public enum Backup {
         do {
             try fm.createDirectory(at: staging, withIntermediateDirectories: true)
             try fm.unzipItem(at: archive, to: staging)
+            // Never import another device's export receipt, even from a hand-edited archive.
+            let receipt = staging.appending(path: BackupExport.receiptName)
+            if fm.fileExists(atPath: receipt.path) { try fm.removeItem(at: receipt) }
             // The unpacked recordings and photos wait here until the next launch; the phone's cloud backup must not
             // carry them. Only these two folders are flagged, as they are for good after the swap. The staging folder
             // itself is never flagged: it becomes the app's folder, and a flag on it could strand the database out of

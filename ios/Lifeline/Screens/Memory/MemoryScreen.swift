@@ -188,17 +188,21 @@ struct MemoryScreen: View {
             .presentationBackground(Theme.linen)
         }
         .sheet(isPresented: $refining, onDismiss: { viewModel.refresh(); onChange(); if tellingWhen { } }) {
-            RefineCard(title: viewModel.memory.title, bestGuess: viewModel.rangeText, question: viewModel.question,
-                       onChoose: { viewModel.answer($0); refining = false }, onKeep: { refining = false },
-                       onTellMeWhen: { refining = false; tellingWhen = true })
-                .padding(24)
-                .presentationDetents([.medium, .large])
-                .presentationBackground(Theme.linen)
+            ScrollView {
+                RefineCard(title: viewModel.memory.title, bestGuess: viewModel.rangeText, question: viewModel.question,
+                           onChoose: { viewModel.answer($0); refining = false }, onKeep: { refining = false },
+                           onTellMeWhen: { refining = false; tellingWhen = true })
+                    .padding(24)
+            }
+            .presentationDetents([.medium, .large])
+            .presentationBackground(Theme.linen)
         }
         .sheet(isPresented: $tellingWhen, onDismiss: { viewModel.refresh(); onChange() }) {
             TellMeWhenSheet(title: viewModel.memory.title, birthDate: viewModel.birthDate) { viewModel.setStated($0) }
         }
         .onChange(of: viewModel.isGone) { if viewModel.isGone { onChange(); dismiss() } }
+        // Stopping the current clip alone would let the next continuation start over the microphone.
+        .onChange(of: home?.presented != nil) { _, covered in if covered { viewModel.stop() } }
         .onDisappear { viewModel.stop(); viewModel.clearPhotoError() }
     }
 }

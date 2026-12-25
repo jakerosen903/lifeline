@@ -29,6 +29,7 @@ struct SessionScreen: View {
         .linenBackground()
         .interactiveDismissDisabled()
         .onChange(of: viewModel.landed) { if viewModel.landed { onEnded() } }
+        .onChange(of: viewModel.recordingLabel) { AccessibilityNotification.Announcement(viewModel.recordingLabel).post() }
         .sheet(item: $viewModel.changing, onDismiss: { viewModel.cards.peopleChanged() }) { memory in
             ChangeSheet(memory: memory, deps: viewModel.deps) {}
         }
@@ -36,16 +37,25 @@ struct SessionScreen: View {
 
     private var header: some View {
         HStack {
-            Text("You chose \(viewModel.kindText)")
-                .font(.caption)
-                .foregroundStyle(Theme.secondaryText)
-                .accessibilityIdentifier("session.kind")
+            VStack(alignment: .leading, spacing: 4) {
+                Text("You chose \(viewModel.kindText)")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondaryText)
+                    .accessibilityIdentifier("session.kind")
+                if !viewModel.deps.allowsProcessing {
+                    Text("Local only")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.oliveText)
+                        .accessibilityIdentifier("session.localOnly")
+                }
+            }
             Spacer()
             if let line = viewModel.statusLine {
                 Text(line).font(.subheadline).foregroundStyle(Theme.ochreText)
                     .accessibilityIdentifier("session.status")
             }
             ListeningIndicator(mode: indicatorMode)
+                .accessibilityHidden(!viewModel.isRecording)
                 .padding(.leading, 12)
         }
         .padding(.horizontal, 24)
@@ -57,7 +67,7 @@ struct SessionScreen: View {
     }
 
     private var indicatorMode: ListeningIndicator.Mode {
-        if viewModel.state.isInterrupted || viewModel.isPaused || viewModel.recorderNotStarted { return .paused }
+        if !viewModel.isRecording { return .paused }
         return viewModel.state.isSpeaking ? .speaking : .quiet
     }
 
@@ -73,28 +83,23 @@ struct SessionScreen: View {
                     TurnLine(turn: turn, font: .system(.headline, design: .serif), identifier: "session.turn", marksCutOff: false)
                 }
                 if viewModel.interviewerRuns { quietControl }
-                Text(viewModel.interviewerRuns
-                     ? "Take your time. Pauses are fine. I'll stay quiet while you talk."
-                     : "Take your time. Pauses are fine. I'm only listening.")
-                    .accessibilityIdentifier("session.listenCopy")
-                    .font(.system(.body, design: .serif))
-                    .foregroundStyle(Theme.secondaryText)
-                HStack(spacing: 8) {
-                    Image(systemName: viewModel.isPaused ? "pause.circle" : "record.circle")
-                        .foregroundStyle(viewModel.isPaused ? Theme.secondaryText : Theme.ochreText)
-                    Text(viewModel.isPaused ? "Paused. Nothing is lost." : "Recording, saved as you go")
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.ink)
+                if viewModel.isRecording {
+                    Text(viewModel.interviewerRuns
+                         ? "Take your time. Pauses are fine. I'll stay quiet while you talk."
+                         : "Take your time. Pauses are fine. I'm only listening.")
+                        .accessibilityIdentifier("session.listenCopy")
+                        .font(.system(.body, design: .serif))
+                        .foregroundStyle(Theme.secondaryText)
+                    if viewModel.deps.allowsProcessing {
+                        Text(viewModel.countText)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.oliveText)
+                            .accessibilityIdentifier("session.count")
+                    }
+                    Text("The screen can lock. Recording keeps going.")
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondaryText)
                 }
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("session.recording")
-                Text(viewModel.countText)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.oliveText)
-                    .accessibilityIdentifier("session.count")
-                Text("The screen can lock. Recording keeps going.")
-                    .font(.caption)
-                    .foregroundStyle(Theme.secondaryText)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(24)
@@ -244,12 +249,22 @@ struct SessionScreen: View {
 
     @ViewBuilder
     private var footer: some View {
+        Label(viewModel.recordingLabel, systemImage: viewModel.isRecording ? "record.circle" : "pause.circle")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(viewModel.isRecording ? Theme.ochreText : Theme.ink)
+            .padding(.horizontal, 24)
+            .accessibilityIdentifier("session.recording")
         if let startError = viewModel.startError {
             VStack(spacing: 12) {
                 Text(startError).foregroundStyle(.red).accessibilityIdentifier("session.startError")
                 Button("Close") { onEnded() }.accessibilityIdentifier("session.close")
             }
             .padding(24)
+        } else if viewModel.canCancel {
+            Button("Cancel") { Task { await viewModel.finish(cancelIfEmpty: true) } }
+                .frame(minHeight: 44)
+                .padding()
+                .accessibilityIdentifier("session.cancel")
         } else {
             HStack(spacing: 12) {
                 Button {
@@ -262,7 +277,7 @@ struct SessionScreen: View {
                         .background(RoundedRectangle(cornerRadius: 16).fill(Theme.sand))
                         .foregroundStyle(Theme.ink)
                 }
-                .disabled(viewModel.isStopping || viewModel.recorderNotStarted)
+                .disabled(!viewModel.canFinish)
                 .accessibilityIdentifier("session.pause")
                 Button {
                     Task { await viewModel.finish() }
@@ -274,7 +289,7 @@ struct SessionScreen: View {
                         .background(RoundedRectangle(cornerRadius: 16).fill(Theme.olive))
                         .foregroundStyle(.white)
                 }
-                .disabled(viewModel.isStopping || viewModel.recorderNotStarted)
+                .disabled(!viewModel.canFinish)
                 .accessibilityIdentifier("session.finish")
             }
             .padding(24)

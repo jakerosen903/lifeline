@@ -11,13 +11,26 @@ final class FakeTranscriber: Transcriber, Sendable {
     /// Simulates a finalize(through:) call that never returns.
     let finalizeDelay = Mutex<Duration?>(nil)
 
-    init() { (stream, continuation) = AsyncStream.makeStream() }
+    private let startup: AsyncStream<Void>?
+    private let finishing: AsyncStream<Void>?
+    private let failStart: Bool
+
+    init(startup: AsyncStream<Void>? = nil, finishing: AsyncStream<Void>? = nil, failStart: Bool = false) {
+        self.startup = startup
+        self.finishing = finishing
+        self.failStart = failStart
+        (stream, continuation) = AsyncStream.makeStream()
+    }
 
     var fed: [MsRange] { state.withLock { $0.fed } }
     var finalizedThrough: [Milliseconds] { state.withLock { $0.finalizedThrough } }
     var finished: Bool { state.withLock { $0.finished } }
 
-    func start(format: AVAudioFormat) async throws -> AsyncStream<TranscriptResult> { stream }
+    func start(format: AVAudioFormat) async throws -> AsyncStream<TranscriptResult> {
+        if let startup { for await _ in startup {} }
+        if failStart { throw NSError(domain: "FakeTranscriber", code: 1) }
+        return stream
+    }
     func feed(_ chunk: AudioChunk) async {
         state.withLock { $0.fed.append(MsRange(start: chunk.startMs, end: chunk.startMs + chunk.durationMs)) }
     }
@@ -26,6 +39,7 @@ final class FakeTranscriber: Transcriber, Sendable {
         if let delay = finalizeDelay.withLock({ $0 }) { try? await Task.sleep(for: delay) }
     }
     func finish() async {
+        if let finishing { for await _ in finishing {} }
         state.withLock { $0.finished = true }
         for r in resultsOnFinish.withLock({ $0 }) { continuation.yield(r) }
         continuation.finish()

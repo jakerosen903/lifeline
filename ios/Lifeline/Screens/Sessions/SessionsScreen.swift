@@ -24,7 +24,7 @@ struct SessionsScreen: View {
                                 .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.oliveText)
                                 .accessibilityIdentifier("sessions.photoStory")
                         }
-                        Text("\(row.durationText) · \(row.segmentCount) moments")
+                        Text(row.detail)
                             .font(.subheadline).foregroundStyle(Theme.secondaryText)
                         if row.pendingCount > 0 {
                             Label(row.pendingCount == 1 ? "1 moment still to sort" : "\(row.pendingCount) moments still to sort", systemImage: "arrow.triangle.2.circlepath")

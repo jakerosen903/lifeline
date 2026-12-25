@@ -446,8 +446,8 @@ extension PersonLinkRepository {
     /// - A link with no handle: the relation a person card of the memory's segments gave the said name (`GuessInputs.saidName`).
     private static func saidName(of memory: MemoryID, ref: String?, handle: String?, in db: Database) throws -> SaidName? {
         guard let ref, !SaidName.key(ref).isEmpty else { return nil }
-        let relation = try handle.map { try relation(ofHandle: $0, in: memory, db) } ?? relation(saying: ref, in: memory, db)
-        return SaidName(ref: ref, mentionRelation: relation)
+        let mentionRelation = try handle.map { try relation(ofHandle: $0, in: memory, db) } ?? relation(saying: ref, in: memory, db)
+        return SaidName(ref: ref, mentionRelation: mentionRelation)
     }
 
     private static func relation(saying ref: String, in memory: MemoryID, _ db: Database) throws -> String? {

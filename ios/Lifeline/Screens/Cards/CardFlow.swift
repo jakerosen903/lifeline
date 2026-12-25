@@ -32,9 +32,9 @@ final class CardFlow {
 
     /// Session detail and the timeline: the waiting cards rebuilt from the store. A kept card
     /// open on screen stays where it is, with the chips answered so far.
-    func reload(_ fresh: CardQueue) {
+    func reload(_ fresh: CardQueue, isVisible: (CandidateID) -> Bool = { _ in true }) {
         var fresh = fresh
-        fresh.keepOpen(from: queue)
+        fresh.keepOpen(from: queue, isVisible: isVisible)
         queue = fresh
     }
 

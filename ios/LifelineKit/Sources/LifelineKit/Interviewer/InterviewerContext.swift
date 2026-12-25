@@ -11,7 +11,8 @@ public enum InterviewerContext {
     /// added while the running total stays at or under the budget; the first one that would pass it ends the list.
     public static func build(session: SessionID, segments: [Segment], excluded: Set<SegmentID>, opening: String, stage: Stage,
                              turns: [InterviewerTurn], tokenBudget: Int = 1500) -> InterviewerRequest {
-        let usable = segments.filter { $0.sessionID == session && !excluded.contains($0.id) }.sorted { $0.index > $1.index }
+        let usable = segments.filter { $0.sessionID == session && $0.status != .localOnly && !excluded.contains($0.id) }
+            .sorted { $0.index > $1.index }
 
         var texts: [String] = []
         var characters = 0

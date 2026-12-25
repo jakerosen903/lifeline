@@ -83,6 +83,26 @@ private func chunk(_ buffer: AVAudioPCMBuffer, startMs: Int) -> AudioChunk {
     try FileManager.default.copyItem(at: url, to: copy)
     let f = try AVAudioFile(forReading: copy)
     let readable = Double(f.length) / f.fileFormat.sampleRate
+    #expect(try SegmentPlayer.durationMs(at: copy) > 0)
     #expect(readable >= Double(seconds) - AudioFileWriter.fragmentIntervalSeconds - 0.5)
     try await w.close()
+}
+
+@Test func openingAnExistingRecordingDoesNotOverwriteIt() async throws {
+    let url = tempM4A()
+    defer { try? FileManager.default.removeItem(at: url) }
+    let bytes = Data("existing".utf8)
+    try bytes.write(to: url)
+    let writer = AudioFileWriter()
+    await #expect(throws: AudioFileWriter.Error.self) { try await writer.open(url: url, format: CaptureFormat.format) }
+    #expect(try Data(contentsOf: url) == bytes)
+}
+
+@Test func queuedAudioOwnsAnIndependentPCMCopy() throws {
+    let original = AudioFixtures.silence(durationMs: 100)
+    original.floatChannelData![0][0] = 0.75
+    let copy = try #require(chunk(original, startMs: 50).ownedCopy())
+    original.floatChannelData![0][0] = 0
+    #expect(copy.buffer.floatChannelData![0][0] == 0.75)
+    #expect(copy.range == MsRange(start: 50, end: 150))
 }

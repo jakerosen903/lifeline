@@ -119,7 +119,7 @@ public enum ContextPacketBuilder {
                              related: [Memory] = [], pending: [Candidate] = [], stories: [(Story, [Memory])] = [],
                              entities: [(Entity, String?)] = [], recordingPeople: [ContextPacket.RecordingPerson] = [],
                              budgetTokens: Int = ContextPacketBuilder.defaultBudgetTokens) -> ContextPacket {
-        let earlier = previous.filter { $0.index < segment.index }.sorted { $0.index < $1.index }
+        let earlier = previous.filter { $0.index < segment.index && $0.status != .localOnly }.sorted { $0.index < $1.index }
         let window = earlier.suffix(limits.previousSegments).map(\.text)
         let entries = people
             .filter { !$0.0.isOwner }

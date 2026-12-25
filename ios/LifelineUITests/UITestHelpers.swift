@@ -22,7 +22,7 @@ extension XCUIApplication {
         if review { openReview() }
     }
 
-    /// Finish, then leave the landing with "Done for now" (a session with no words has no landing).
+    /// Finish, then leave the landing with Done, even if transcription never started.
     func finishSession() {
         buttons["session.finish"].tap()
         let done = buttons["landing.done"]

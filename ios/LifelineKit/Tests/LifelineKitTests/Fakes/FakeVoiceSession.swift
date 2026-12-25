@@ -7,17 +7,22 @@ actor FakeVoiceSession: VoiceSession {
     private(set) var audioURL: URL?
     private var continuation: AsyncStream<VoiceEvent>.Continuation?
     var shouldFailOnStart = false
+    private let startup: AsyncStream<Void>?
+    private(set) var stopCount = 0
+
+    init(startup: AsyncStream<Void>? = nil) { self.startup = startup }
 
     func start(writingTo audioURL: URL) async throws -> AsyncStream<VoiceEvent> {
         if shouldFailOnStart { throw NSError(domain: "FakeVoiceSession", code: 1) }
         startCalled = true
+        if let startup { for await _ in startup {} }
         self.audioURL = audioURL
         let (stream, c) = AsyncStream<VoiceEvent>.makeStream()
         continuation = c
         return stream
     }
 
-    func stop() async throws { stopCalled = true; continuation?.finish() }
+    func stop() async throws { stopCalled = true; stopCount += 1; continuation?.finish() }
     private(set) var pauseCalls = 0
     private(set) var resumeCalls = 0
     func pause() async throws { pauseCalls += 1; continuation?.yield(.paused) }

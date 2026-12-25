@@ -1,3 +1,5 @@
+import Foundation
+
 #if os(iOS)
 import AVFoundation
 import CoreMedia
@@ -39,6 +41,7 @@ public actor SpeechAnalyzerTranscriber: Transcriber {
             supportedLocale.map { $0.identifier(.bcp47) == installedLocale.identifier(.bcp47) } ?? false
         }
         let availability = TranscriberAvailability.decide(isSupported: supportedLocale != nil, isInstalled: installed)
+        try Task.checkCancellation()
         onStatus(availability)
         log("transcriber locale \(supportedLocale?.identifier(.bcp47) ?? "none") installed \(installed)")
         guard let supportedLocale else { throw Error.unsupportedLocale(locale) }
@@ -46,21 +49,25 @@ public actor SpeechAnalyzerTranscriber: Transcriber {
         let transcriber = SpeechTranscriber(locale: supportedLocale, transcriptionOptions: [],
                                             reportingOptions: [.volatileResults], attributeOptions: [.audioTimeRange])
         self.transcriber = transcriber
-        if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-            try await request.downloadAndInstall()
+        try await SpeechModelInstaller.shared.installIfNeeded(for: supportedLocale) {
+            if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+                try await request.downloadAndInstall()
+            }
         }
+        try Task.checkCancellation()
         onStatus(.ready)
 
         guard let best = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber], considering: format) else {
             throw Error.noCompatibleFormat
         }
+        try Task.checkCancellation()
         analyzerFormat = best
         log("analyzer format \(best.sampleRate) Hz, \(best.channelCount) ch, \(best.commonFormat.rawValue), interleaved \(best.isInterleaved); capture \(format.sampleRate) Hz \(format.commonFormat.rawValue)")
         if best != format {
             converter = AVAudioConverter(from: format, to: best)
         }
 
-        let (inputStream, inputContinuation) = AsyncStream<AnalyzerInput>.makeStream()
+        let (inputStream, inputContinuation) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingOldest(100))
         input = inputContinuation
         let analyzer = SpeechAnalyzer(modules: [transcriber])
         self.analyzer = analyzer
@@ -96,7 +103,13 @@ public actor SpeechAnalyzerTranscriber: Transcriber {
         let startFrame = timeline.start(fileFrame: fileFrame, frames: Int(buffer.frameLength))
         fedBuffers += 1
         if fedBuffers <= 3 { log("fed \(buffer.frameLength) frames at \(chunk.startMs) ms, stamped frame \(startFrame)") }
-        input.yield(AnalyzerInput(buffer: buffer, bufferStartTime: CMTime(value: startFrame, timescale: CMTimeScale(rate))))
+        let item = AnalyzerInput(buffer: buffer, bufferStartTime: CMTime(value: startFrame, timescale: CMTimeScale(rate)))
+        if case .dropped = input.yield(item) {
+            // Never skip an interval then pretend we still hear enough to interrupt the interviewer.
+            input.finish()
+            self.input = nil
+            resultsTask?.cancel()
+        }
     }
 
     public func finalize(throughMs: Milliseconds) async {
@@ -107,8 +120,16 @@ public actor SpeechAnalyzerTranscriber: Transcriber {
     public func finish() async {
         input?.finish()
         input = nil
-        do { try await analyzer?.finalizeAndFinishThroughEndOfInput() } catch { log("finish failed: \(error)") }
-        await resultsTask?.value
+        let analyzer = self.analyzer, reader = resultsTask
+        await withTaskCancellationHandler {
+            guard !Task.isCancelled else { return }
+            do { try await analyzer?.finalizeAndFinishThroughEndOfInput() }
+            catch { log("finish failed: \(error)") }
+            await reader?.value
+        } onCancel: {
+            reader?.cancel()
+            Task { await analyzer?.cancelAndFinishNow() }
+        }
     }
 
     private func converted(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
@@ -135,3 +156,28 @@ public actor SpeechAnalyzerTranscriber: Transcriber {
     }
 }
 #endif
+
+/// The first model download can take longer than the two seconds of audio SpeechFeed holds.
+/// A cancelled recording stops waiting immediately. The install continues for the next recording.
+actor SpeechModelInstaller {
+    static let shared = SpeechModelInstaller()
+    private var waiters: [Locale: [AsyncThrowingStream<Void, Error>.Continuation]] = [:]
+
+    func installIfNeeded(for locale: Locale, install: @escaping @Sendable () async throws -> Void) async throws {
+        let (completion, waiter) = AsyncThrowingStream<Void, Error>.makeStream()
+        let first = waiters[locale] == nil
+        waiters[locale, default: []].append(waiter)
+        if first {
+            // One independent task per locale, even if another session starts during the download.
+            Task {
+                let failure: Error?
+                do { try await install(); failure = nil } catch { failure = error }
+                for waiter in waiters.removeValue(forKey: locale) ?? [] {
+                    waiter.finish(throwing: failure)
+                }
+            }
+        }
+        for try await _ in completion {}
+        try Task.checkCancellation()
+    }
+}

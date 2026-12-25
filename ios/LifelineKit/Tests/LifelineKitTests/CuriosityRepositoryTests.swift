@@ -32,6 +32,20 @@ private struct Env {
     #expect(try env.repo.open().isEmpty)
 }
 
+@Test func hiddenSourceOrTargetStopsAQuestionUntilBothAreVisible() throws {
+    let env = try Env()
+    let source = try env.floating("the trip"), target = try env.floating("the move")
+    var item = env.item("the move", payoff: 1, target: target)
+    item.sourceMemoryID = source
+    try env.repo.replaceOpenAnchorItems([item])
+    for id in [source, target] {
+        try env.store.memories.setHidden(id, true)
+        #expect(try env.repo.open().isEmpty)
+        try env.store.memories.setHidden(id, false)
+        #expect(try env.repo.open() == [item])
+    }
+}
+
 @Test func openItemsComeByPayoffThenText() throws {
     let env = try Env()
     try env.repo.replaceOpenAnchorItems([

@@ -29,15 +29,43 @@ public struct SessionRepository: Sendable {
         try db.writer.read { try Session.filter(Column("ended_at") == nil).fetchAll($0) }
     }
 
-    /// Sessions with words that have not been through their landing, newest first.
+    /// Recording and transcription can finish independently. Even an unreadable file needs a chance
+    /// to recover, but a hidden recording must not reappear when the app opens.
     public func unlandedSessions() throws -> [Session] {
         try db.writer.read { db in
             try Session.fetchAll(db, sql: """
                 SELECT s.* FROM session s
                 WHERE s.landing_choice_made = 0
-                  AND EXISTS (SELECT 1 FROM segment g WHERE g.session_id = s.id)
+                  AND s.ended_at IS NOT NULL AND s.hidden_from_timeline = 0
                 ORDER BY s.started_at DESC
                 """)
+        }
+    }
+
+    /// Close interrupted rows and record the interruption together, so a second kill cannot turn
+    /// a partial file into an ordinary finish. The landing probes the file off the launch path.
+    func endInterruptedRecordings(at date: Date) throws -> [Session] {
+        try db.writer.write { db in
+            var sessions = try Session.filter(Column("ended_at") == nil).order(Column("started_at").desc).fetchAll(db)
+            for i in sessions.indices {
+                var log = (try? SessionArc.decode(sessions[i].stageLog)) ?? []
+                log.append(StageChange(stage: .ended, at: date, reason: "crash"))
+                sessions[i].stageLog = try SessionArc.encode(log)
+                sessions[i].endedAt = date
+                try sessions[i].update(db, columns: ["stage_log", "ended_at"])
+            }
+            return sessions.filter { !$0.landingChoiceMade && !$0.hiddenFromTimeline }
+        }
+    }
+
+    /// Only a successful media probe may mark a fragment as recovered. Never replace a normal stop.
+    public func recordRecoveredDuration(_ duration: Milliseconds, for id: SessionID) throws {
+        guard duration > 0 else { return }
+        try db.writer.write { db in
+            try db.execute(sql: """
+                UPDATE session SET audio_outcome = 'partial', verified_duration_ms = ?
+                WHERE id = ? AND ended_at IS NOT NULL AND audio_outcome IS NULL
+                """, arguments: [duration, id.rawValue])
         }
     }
 
@@ -47,8 +75,15 @@ public struct SessionRepository: Sendable {
         try db.writer.write { try $0.execute(sql: "UPDATE session SET stage_log = ? WHERE id = ?", arguments: [stageLog, id.rawValue]) }
     }
 
-    public func markEnded(_ id: SessionID, at date: Date) throws {
-        try db.writer.write { try $0.execute(sql: "UPDATE session SET ended_at = ? WHERE id = ?", arguments: [date, id.rawValue]) }
+    public func markEnded(_ id: SessionID, at date: Date, audioOutcome: AudioOutcome? = nil,
+                          durationMs: Milliseconds? = nil, transcriptionUnavailable: Bool? = nil) throws {
+        try db.writer.write { db in
+            try db.execute(sql: """
+                UPDATE session SET ended_at = ?, audio_outcome = ?, verified_duration_ms = ?, transcription_unavailable = ?
+                WHERE id = ?
+                """, arguments: [date, audioOutcome?.rawValue, durationMs, transcriptionUnavailable, id.rawValue])
+            guard db.changesCount == 1 else { throw RecordError.recordNotFound(databaseTableName: "session", key: ["id": id.rawValue.databaseValue]) }
+        }
     }
 
     /// Appends `reason` to the session's stage log (stage `ended`).
@@ -74,6 +109,15 @@ public struct SessionRepository: Sendable {
     /// "Done" or "Edit" on the pages part of a photo story's card (spec part 3). One column: no other write sees it.
     public func setPhotoPagesDone(_ id: SessionID, _ done: Bool) throws {
         try db.writer.write { try $0.execute(sql: "UPDATE session SET photo_pages_done = ? WHERE id = ?", arguments: [done, id.rawValue]) }
+    }
+
+    /// Upgraded and restored archives may contain retries from a build which used an API key.
+    /// Keep their words. A local launch must not leave them queued for a later worker.
+    public func retirePendingProcessing() throws {
+        try db.writer.write { db in
+            try db.execute(sql: "UPDATE segment SET status = ? WHERE status = ?",
+                           arguments: [SegmentStatus.localOnly.rawValue, SegmentStatus.pending.rawValue])
+        }
     }
 
     /// Sessions with at least one segment still waiting to be sorted, newest first.

@@ -84,7 +84,7 @@ final class CardHandler {
         let join = storyLineShown.contains(card.id) && !optedOutOfStory.contains(card.id)
         _ = attempt("Could not keep that") { memory = try deps.actions.acceptMemory(candidate, joinStory: join).memory }
         if let memory {
-            Task { await deps.duplicates.requestRun() }
+            Task { await deps.duplicates?.requestRun() }
             copyContactPictures(of: [memory.id])
         }
         return memory

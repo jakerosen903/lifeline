@@ -574,6 +574,48 @@ public struct MemoryRepository: Sendable {
         }
     }
 
+    /// Only visible, told moments can appear on either side of a date question.
+    /// A merged memory can have a later telling in a hidden recording.
+    private static var dateQuestions: QueryInterfaceRequest<Memory> {
+        Memory.filter(Column("hidden_from_timeline") == false)
+            .filter(Column("visibility") == Visibility.timeline.rawValue)
+            .filter(Column("created_from_candidate_id") != nil)
+            .filter(MemoryKind.allCases.filter(\.isMoment).map(\.rawValue).contains(Column("kind")))
+            .filter(sql: """
+                not exists (
+                    select 1 from memory_span
+                    join segment on segment.id = memory_span.segment_id
+                    join session on session.id = segment.session_id
+                    where memory_span.memory_id = memory.id and session.hidden_from_timeline = 1
+                )
+                """)
+    }
+
+    public func memoriesForDateQuestions() throws -> [Memory] {
+        try db.writer.read { try Self.dateQuestions.order(Column("created_at")).fetchAll($0) }
+    }
+
+    /// The answer and its anchor commit together. A stale question just lets the caller refresh.
+    func answer(_ question: RelativeQuestion, with choice: RelativeQuestion.Choice) throws -> Bool {
+        guard question.choices.contains(choice) else { return false }
+        return try db.writer.write { db in
+            func unchanged(_ shown: MemoryRef) throws -> Memory? {
+                guard let row = try Self.dateQuestions.filter(Column("id") == shown.id.rawValue).fetchOne(db),
+                      row.range == shown.range, row.title == shown.title, row.kind == shown.kind else { return nil }
+                return row
+            }
+            guard var memory = try unchanged(question.memory), try unchanged(question.comparison) != nil else { return false }
+            if var anchor = question.anchor {
+                guard try Anchor.fetchOne(db, key: anchor.id.rawValue) == anchor else { return false }
+                anchor.resolved = true
+                try anchor.update(db)
+            }
+            memory.range = RelativeQuestions.apply(choice, to: question.memory)
+            try memory.update(db)
+            return true
+        }
+    }
+
     /// The memory's range, in one write. A chapter's range holds stated years only (S6c), so no chapter changes with it.
     /// With a range in `ifCurrently`, the write happens only while the stored range is still that one: an offer drawn against
     /// an older range must not replace a newer one. Returns false when the memory is gone or its range has changed.

@@ -12,8 +12,17 @@ public struct CuriosityRepository: Sendable {
     public func open() throws -> [CuriosityItem] {
         try db.writer.read {
             try CuriosityItem.fetchAll($0, sql: """
-                select * from curiosity_item where status = ?
-                order by payoff_count desc, case when kind = ? then 0 else 1 end, text collate nocase
+                SELECT q.* FROM curiosity_item q
+                WHERE q.status = ?
+                  AND NOT EXISTS (
+                    SELECT 1 FROM memory m
+                    WHERE m.id IN (q.source_memory_id, q.target_memory_id)
+                      AND m.hidden_from_timeline = 1
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM entity e WHERE e.id = q.entity_id AND e.hidden_from_timeline = 1
+                  )
+                ORDER BY q.payoff_count DESC, CASE WHEN q.kind = ? THEN 0 ELSE 1 END, q.text COLLATE NOCASE
                 """, arguments: [CuriosityStatus.open.rawValue, CuriosityKind.unresolvedAnchor.rawValue])
         }
     }

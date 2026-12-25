@@ -22,13 +22,9 @@ struct RefineCard: View {
             if let question {
                 Text("Narrow it down").font(.caption).foregroundStyle(Theme.secondaryText).padding(.top, 4)
                 Text(question.prompt).font(.system(.body, design: .serif)).foregroundStyle(Theme.ink)
-                HStack(spacing: 10) {
-                    ForEach(question.choices) { choice in
-                        Button(choice.label) { onChoose(choice) }
-                            .buttonStyle(.bordered)
-                            .tint(Theme.oliveOnFill)
-                            .accessibilityIdentifier("refine.choice")
-                    }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { choices(question) }.fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 8) { choices(question) }
                 }
             } else if onTellMeWhen == nil {
                 Text("Nothing you've said so far can narrow this. Keep telling your story.")
@@ -40,10 +36,11 @@ struct RefineCard: View {
                     .tint(Theme.oliveOnFill)
                     .accessibilityIdentifier("refine.tellMeWhen")
             }
-            Button("Keep “\(bestGuess)” for now", action: onKeep)
+            Button(question == nil ? "Keep “\(bestGuess)” for now" : "I’m not sure", action: onKeep)
                 .buttonStyle(.borderless)
-                .font(.footnote)
+                .font(question == nil ? .footnote : .body)
                 .foregroundStyle(Theme.secondaryText)
+                .frame(minHeight: 44)
                 .accessibilityIdentifier("refine.keep")
             Text("You can always come back to this.").font(.caption2).foregroundStyle(Theme.secondaryText)
         }
@@ -52,5 +49,14 @@ struct RefineCard: View {
         .background(RoundedRectangle(cornerRadius: 18).fill(Theme.sand))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("timeline.question")
+    }
+
+    private func choices(_ question: RelativeQuestion) -> some View {
+        ForEach(question.choices) { choice in
+            Button(choice.label) { onChoose(choice) }
+                .buttonStyle(.bordered)
+                .tint(Theme.oliveOnFill)
+                .accessibilityIdentifier("refine.choice.\(choice.id)")
+        }
     }
 }

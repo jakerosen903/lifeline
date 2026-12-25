@@ -3,8 +3,7 @@ import LifelineKit
 import UIKit
 
 /// The composition root. Everything the screens need, wired once at launch.
-/// `live()` uses the microphone, on-device speech, the Keychain and the Messages API;
-/// `uiTesting()` plays scripts and keeps secrets in memory.
+/// The live beta has no AI services. Only the UI harness supplies scripted processing.
 struct Dependencies {
     let sessions: SessionRepository
     let profile: ProfileRepository
@@ -19,10 +18,19 @@ struct Dependencies {
     let requestMicrophone: @Sendable () async -> Bool
     /// Opens this app's page in system Settings. Under `-uiTesting` it does nothing, so the test stays in the app.
     let openSettings: @Sendable () -> Void
+    /// Settings can remove a key left by an older version. It never enables processing.
     let secrets: any SecretStore
-    let extraction: any ExtractionService
-    /// Reflections and their safety checks during a session (M8). Used only while a key is stored: see `interviewer`.
-    let interviewerService: any InterviewerService
+    struct Processing: Sendable {
+        let extraction: any ExtractionService
+        let interviewer: any InterviewerService
+        let worker: SortingWorker
+        let duplicates: DuplicatePass
+    }
+    let processing: Processing?
+    var allowsProcessing: Bool { processing != nil }
+    var worker: SortingWorker? { processing?.worker }
+    var interviewer: (any InterviewerService)? { processing?.interviewer }
+    var duplicates: DuplicatePass? { processing?.duplicates }
     /// The open database, for a consistent backup copy (M6).
     let database: AppDatabase
     let extractionStore: ExtractionStore
@@ -32,14 +40,7 @@ struct Dependencies {
     let arcConfig: ArcConfig
     /// Which of `count` lines leads the You page: at random in the app, the first under `-uiTesting` (S3 decision 9).
     let pickLead: @Sendable (_ count: Int) -> Int
-    /// Durable sorting: started at launch, cancelled per session before a delete.
-    let worker: SortingWorker
-    /// "Same as X?": retrieval by on-device embeddings; the extractor decides, the person confirms.
     let matcher: MemoryMatcher
-    /// "Are these the same?": the reconciler judges pairs in a batch; the pass runs after the
-    /// backfill at launch and a little after every Keep (M5).
-    let reconcile: any ReconcileService
-    let duplicates: DuplicatePass
     /// What is still sorting, for the status line (M6).
     let reporter: SortingReporter
     /// The photo files and their rows (S4): adds a picked photo, removes one, sets a cover.
@@ -66,8 +67,8 @@ struct Dependencies {
     var photoPickSource: any PhotoPickSource = LibraryPhotoPickSource()
     /// Under `-uiTesting-restoreFrom <path>`: Restore stages this file without the picker.
     var restoreFromPath: String? = nil
-    /// Under `-uiTesting`: Export keeps the file in Documents and shows no share sheet, which a UI test cannot drive.
-    var exportWithoutShareSheet = false
+    /// UI tests save a copy in Documents without driving the system Files picker.
+    var savesExportWithoutPicker = false
     /// Under `-uiTesting`: the contacts search shows a plain stand-in for `ContactAccessButton`, which a UI test cannot drive.
     var contactAccessButtonStandIn = false
     /// What the launch repair joined, in one sentence for the person, or nil when it joined nothing. The shell shows it once.
@@ -81,14 +82,9 @@ struct Dependencies {
         return "\(short) (\(build))"
     }
 
-    var hasKey: Bool { ((try? secrets.read(.anthropicAPIKey)) ?? nil) != nil }
-
-    /// Read when a session starts, so a key added in Settings applies to the next session. Nil with no key:
-    /// the loop makes no calls and speaks no wrap-up; the opening and the arc's answers still play.
-    var interviewer: (any InterviewerService)? { hasKey ? interviewerService : nil }
-
     func sortingStatus() -> SortingStatus {
-        (try? SortingStatus.current(store: extractionStore, reporter: reporter, hasKey: hasKey)) ?? .empty
+        guard allowsProcessing else { return .empty }
+        return (try? SortingStatus.current(store: extractionStore, reporter: reporter, hasKey: true)) ?? .empty
     }
 
     /// A fresh question for the next session: an open thread first, then the bank without repeats.
@@ -118,7 +114,7 @@ struct Dependencies {
         let sessions = sessions, memories = extractionStore.memories, turns = InterviewerTurnRepository(database)
         // A small synchronous GRDB read on the loop's actor, on purpose: the loop reads its policy and the context with no await between.
         return {
-            let segments = try sessions.segments(in: session)
+            let segments = try sessions.segments(in: session).filter { $0.status != .localOnly }
             let excluded = try memories.excludedSegmentIDs(in: session)
             let request = InterviewerContext.build(session: session, segments: segments, excluded: excluded, opening: snapshot.opening,
                                                    stage: snapshot.stage, turns: try turns.turns(in: session))
@@ -156,44 +152,42 @@ struct Dependencies {
         Set(((try? extractionStore.people.linkedPersons()) ?? []).compactMap(\.contactIdentifier))
     }
 
-    func makeExtractionQueue(for session: SessionID) -> ExtractionQueue {
-        ExtractionQueue(session: session, service: extraction, store: extractionStore, matcher: matcher, reporter: reporter, log: { print("[extract] \($0)") })
+    func makeExtractionQueue(for session: SessionID) -> ExtractionQueue? {
+        guard let processing else { return nil }
+        return ExtractionQueue(session: session, service: processing.extraction, store: extractionStore, matcher: matcher, reporter: reporter, log: { print("[extract] \($0)") })
     }
 
-    /// A recorder whose stored segments feed `queue`, and whose voice events and stored segments go to
-    /// `interviewer` in order. Finish returns at once; the queue keeps sorting in the background and the
-    /// launch-time worker picks up anything it leaves.
-    func makeRecorder(speaks: Bool, onStatus: @escaping @Sendable (TranscriberAvailability) -> Void, queue: ExtractionQueue,
+    /// Only the scripted test harness supplies a queue. Local recordings can still play fixed prompts.
+    func makeRecorder(speaks: Bool, onStatus: @escaping @Sendable (TranscriberAvailability) -> Void, queue: ExtractionQueue?,
                       interviewer: @escaping @Sendable (InterviewerInput) -> Void) -> SessionRecorder {
         SessionRecorder(voice: makeVoiceSession(speaks, onStatus), sessions: sessions, turns: InterviewerTurnRepository(database), audioURL: { try audioURL(for: $0) },
+                        localOnly: queue == nil,
                         hooks: RecorderHooks(onSegmentStored: { id in
-                                                 interviewer(.segmentStored(id))
-                                                 Task { await queue.enqueue(id) }
-                                             },
-                                             onVoiceEvent: { interviewer(.voice($0)) },
-                                             onStopped: { Task { await queue.drain() } }))
+                            interviewer(.segmentStored(id))
+                            if let queue { Task { await queue.enqueue(id) } }
+                        }, onVoiceEvent: { interviewer(.voice($0)) },
+                        onStopped: { if let queue { Task { await queue.drain() } } }))
     }
 
     static func live() throws -> Dependencies {
+        if LifelineSpeaks.isOn { AVSpeechVoiceOutput.prepareVoice() }
         let root = try AudioLocation.defaultRoot()
         // A restore the person staged is applied now, before anything opens the database (M6).
         if try Backup.applyPendingRestore(root: root, safetyCopyDirectory: try Backup.safetyCopyDirectory()) { print("[backup] restored a copy at launch") }
-        // An export the share sheet left behind is a full copy of everything; it does not outlive the launch.
+        // Remove temporary archives left behind if the app quit during export.
         Backup.removeTemporaryExports()
         // So does a picked photo's full-resolution copy (with its EXIF and GPS) that a kill left mid-import.
         PickedPhotoCopy.removeLeftovers()
         let db = try AppDatabase.open(at: root.appending(path: "Lifeline/lifeline.sqlite"))
         sweepPhotos(root: root, db: db)
         let sessions = SessionRepository(db)
+        try sessions.retirePendingProcessing()
         let pauseLog = PauseLog(url: root.appending(path: "Lifeline/pauses.log"))
-        let secrets = KeychainSecretStore()
         let store = ExtractionStore(db)
         let launchNotice = repairArchive(store)
-        let extraction = AnthropicExtractionService(apiKey: { try? secrets.read(.anthropicAPIKey) })
         let matcher = MemoryMatcher(store: store, embedder: NLSentenceEmbedder())
         let contactsCache = ContactsCache()
         let actions = candidateActions(store: store, matcher: matcher, cache: contactsCache)
-        let reconcile = AnthropicReconcileService(apiKey: { try? secrets.read(.anthropicAPIKey) })
         let reporter = SortingReporter()
         let library = PhotoLibrary(root: root, photos: store.photos)
         let contacts = SystemContactsDirectory()
@@ -224,20 +218,15 @@ struct Dependencies {
                     if let url = URL(string: UIApplication.openSettingsURLString) { await UIApplication.shared.open(url) }
                 }
             },
-            secrets: secrets,
-            extraction: extraction,
-            interviewerService: AnthropicInterviewerService(config: .interviewer, apiKey: { try? secrets.read(.anthropicAPIKey) },
-                                                            transport: URLSessionTransport(timeout: 4)),
+            secrets: KeychainSecretStore(),
+            processing: nil,
             database: db,
             extractionStore: store,
             actions: actions,
             promptLog: PromptLogRepository(db),
             arcConfig: .default,
             pickLead: { Int.random(in: 0..<$0) },
-            worker: SortingWorker(store: store, service: extraction, matcher: matcher, reporter: reporter, log: { print("[sorting] \($0)") }),
             matcher: matcher,
-            reconcile: reconcile,
-            duplicates: DuplicatePass(store: store, matcher: matcher, reconcile: reconcile, actions: actions, reporter: reporter, log: { print($0) }),
             reporter: reporter,
             photos: library,
             photoImages: PhotoImageCache(library: library),
@@ -277,13 +266,13 @@ struct Dependencies {
         let db = try AppDatabase.open(at: root.appending(path: "Lifeline/lifeline.sqlite"))
         sweepPhotos(root: root, db: db)
         let store = ExtractionStore(db)
-        // `-uiTesting-slowExtract`: seconds per segment, for tests that watch sorting go on; `-uiTesting-noKey`:
-        // an empty key store, and a scripted service that refuses to sort without one, as the live one does.
+        // Use the same local-only path as live, even with a simulated legacy key in storage.
+        let localOnly = args.contains("-uiTesting-localOnly") || args.contains("-uiTesting-noKey")
+        if localOnly { try store.sessions.retirePendingProcessing() }
         let secrets = InMemorySecretStore(args.contains("-uiTesting-noKey") ? [:] : [.anthropicAPIKey: "sk-ant-api03-" + String(repeating: "x", count: 40)])
         let scripted = ScriptedExtractionService(delayMs: args.contains("-uiTesting-slowExtract") ? 4_000 : 200, heavy: args.contains("-uiTesting-heavy"),
                                                  facts: args.contains("-uiTesting-fact"), entities: args.contains("-uiTesting-entities"), followUps: args.contains("-uiTesting-followUps"),
                                                  twoRobyns: args.contains("-uiTesting-twoRobyns"))
-        let extraction = KeyGatedExtractionService(inner: scripted, hasKey: { ((try? secrets.read(.anthropicAPIKey)) ?? nil) != nil })
         // Word-overlap vectors under test: deterministic, and enough for the scripted retelling
         // to be retrieved into the packet so the scripted extractor can name it.
         let matcher = MemoryMatcher(store: store, embedder: HashingEmbedder())
@@ -298,6 +287,19 @@ struct Dependencies {
         let library = PhotoLibrary(root: root, photos: store.photos)
         // `-uiTesting-contacts <full|limited|notAsked|denied>`: the scripted contacts and their access. Never `CNContactStore`.
         let contacts = try UITestSeed.contactsDirectory(arguments: args, folder: root.appending(path: "scripted-contacts"))
+        let processing = localOnly ? nil : Processing(
+            extraction: scripted,
+            interviewer: ScriptedInterviewerService(disclosureOn: []),
+            worker: SortingWorker(store: store, service: scripted, matcher: matcher, reporter: reporter),
+            duplicates: DuplicatePass(store: store, matcher: matcher, reconcile: reconcile, actions: actions, reporter: reporter, log: { line in
+                print(line)
+                // UI tests cannot see the app's console; the pass leaves its lines next to the test database.
+                let url = root.appending(path: "duplicates.log")
+                if let data = (line + "\n").data(using: .utf8) {
+                    if let handle = try? FileHandle(forWritingTo: url) { handle.seekToEndOfFile(); handle.write(data); try? handle.close() }
+                    else { try? data.write(to: url) }
+                }
+            }))
         var deps = Dependencies(
             sessions: SessionRepository(db),
             profile: ProfileRepository(db),
@@ -306,6 +308,7 @@ struct Dependencies {
             speaks: { args.contains("-uiTesting-speaks") && LifelineSpeaks.isOn },
             makeVoiceSession: { _, onStatus in
                 onStatus(.ready)
+                if args.contains("-uiTesting-noTranscript") { return ScriptedVoiceSession(script: []) }
                 // `-uiTesting-slow`: a segment every few seconds, for tests that act between segments.
                 if args.contains("-uiTesting-followUps") { return ScriptedVoiceSession(script: ScriptedVoiceSession.followUpScript, intervalMs: 800) }
                 if args.contains("-uiTesting-entities") { return ScriptedVoiceSession(script: ScriptedVoiceSession.entityScript, intervalMs: 800) }
@@ -324,27 +327,14 @@ struct Dependencies {
             },
             openSettings: {},
             secrets: secrets,
-            extraction: extraction,
-            // A reflection of each segment's last four words, always clean; with `-uiTesting-noKey` there is no interviewer.
-            interviewerService: ScriptedInterviewerService(disclosureOn: []),
+            processing: processing,
             database: db,
             extractionStore: store,
             actions: actions,
             promptLog: PromptLogRepository(db),
             arcConfig: .uiTesting,
             pickLead: { _ in 0 },
-            worker: SortingWorker(store: store, service: extraction, matcher: matcher, reporter: reporter),
             matcher: matcher,
-            reconcile: reconcile,
-            duplicates: DuplicatePass(store: store, matcher: matcher, reconcile: reconcile, actions: actions, reporter: reporter, log: { line in
-                print(line)
-                // UI tests cannot see the app's console; the pass leaves its lines next to the test database.
-                let url = root.appending(path: "duplicates.log")
-                if let data = (line + "\n").data(using: .utf8) {
-                    if let handle = try? FileHandle(forWritingTo: url) { handle.seekToEndOfFile(); handle.write(data); try? handle.close() }
-                    else { try? data.write(to: url) }
-                }
-            }),
             reporter: reporter,
             photos: library,
             photoImages: PhotoImageCache(library: library),
@@ -352,7 +342,7 @@ struct Dependencies {
             contactsCache: contactsCache,
             contactLinks: ContactLinkActions(store: store, photos: library, directory: contacts))
         if let i = args.firstIndex(of: "-uiTesting-restoreFrom"), i + 1 < args.count { deps.restoreFromPath = args[i + 1] }
-        deps.exportWithoutShareSheet = true
+        deps.savesExportWithoutPicker = true
         deps.contactAccessButtonStandIn = true
         if let i = args.firstIndex(of: "-uiTesting-pickPhoto"), i + 1 < args.count { deps.pickPhotoPath = args[i + 1] }
         if args.contains("-uiTesting-slowPhotoFile") { deps.addPhotoDelay = .seconds(3) }
@@ -406,17 +396,5 @@ struct Dependencies {
         } catch {
             print("[photos] sweep failed: \(error)")
         }
-    }
-}
-
-/// Under UI testing: the scripted service, but it refuses to sort without a key, as the live one does.
-struct KeyGatedExtractionService: ExtractionService {
-    let inner: ScriptedExtractionService
-    let hasKey: @Sendable () -> Bool
-    var version: String { inner.version }
-
-    func extract(_ request: ExtractionRequest) async throws(ExtractionError) -> ExtractionResponse {
-        guard hasKey() else { throw .noKey }
-        return try await inner.extract(request)
     }
 }

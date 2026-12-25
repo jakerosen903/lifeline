@@ -38,6 +38,84 @@ private struct Env {
     #expect(try env.store.candidates.fetch(try #require(accepted.memory.createdFromCandidateID))?.status == .accepted)
 }
 
+private struct DateComparison {
+    let env: Env
+    let subject: MemoryRef
+    let sibling: MemoryRef
+    let siblingSession: SessionID
+    let question: RelativeQuestion
+
+    init(withAnchor: Bool = false) throws {
+        let env = try Env()
+        self.env = env
+        let store = env.store
+        func memory(_ title: String, _ range: TimeRange, _ segment: SegmentID) throws -> MemoryRef {
+            let row = try StoreFixtures.memory(in: store.memories, candidates: store.candidates, segment: segment, title: title)
+            try store.memories.updateRange(row.id, range)
+            return MemoryRef(id: row.id, title: title, range: range, primarySpan: .init(segmentID: segment, startMs: 0, endMs: 1_000))
+        }
+        let (session, segments) = try StoreFixtures.session(in: store.sessions)
+        siblingSession = session
+        subject = try memory("The bear", .span(.firstOfYear(1996), .lastOfYear(2001), granularity: .year,
+                                               origin: .inferred, evidence: "one of those summers"), env.segment.id)
+        sibling = try memory("The wagon", .stated(year: 1998), segments[0].id)
+        if withAnchor {
+            try store.memories.insertAnchor(Anchor(id: .init(), memoryID: subject.id, phrase: "around the trip",
+                                                   relation: .during, targetKind: .memory, targetID: sibling.id.rawValue,
+                                                   targetText: sibling.title, value: nil, resolved: false))
+        }
+        let anchors = try store.memories.anchors(of: subject.id)
+        let shown = RelativeQuestions.question(for: subject, anchors: anchors, placed: [sibling], siblings: [sibling], birthDate: nil, config: .default)
+        question = try #require(shown)
+    }
+
+    func answer() throws {
+        let choice = try #require(question.choices.first { $0.id == "before" })
+        try env.actions.answer(question, with: choice)
+    }
+}
+
+@Test func aDateAnswerCannotReplaceACorrectionOrUseAnOldComparisonYear() throws {
+    let f = try DateComparison()
+    let repo = f.env.store.memories
+    try repo.updateRange(f.sibling.id, .stated(year: 2000))
+    try f.answer()
+    #expect(try repo.fetch(f.subject.id)?.range == f.subject.range)
+    try repo.updateRange(f.sibling.id, f.sibling.range)
+    try repo.updateRange(f.subject.id, .stated(year: 1997))
+    try f.answer()
+    #expect(try repo.fetch(f.subject.id)?.range == .stated(year: 1997))
+}
+
+@Test func hidingEitherSideOfADateQuestionPreventsAnAnswer() throws {
+    let f = try DateComparison()
+    let repo = f.env.store.memories
+    for id in [f.subject.id, f.sibling.id] {
+        try repo.setHidden(id, true)
+        #expect(try !repo.memoriesForDateQuestions().map(\.id).contains(id))
+        try f.answer()
+        #expect(try repo.fetch(f.subject.id)?.range == f.subject.range)
+        try repo.setHidden(id, false)
+    }
+    try f.env.store.sessions.setHidden(f.siblingSession, true)
+    #expect(try repo.memoriesForDateQuestions().map(\.id) == [f.subject.id])
+    try f.answer()
+    #expect(try repo.fetch(f.subject.id)?.range == f.subject.range)
+}
+
+@Test func aRelativeAnchorSettlesOnlyWithAnUnchangedComparison() throws {
+    let f = try DateComparison(withAnchor: true)
+    let repo = f.env.store.memories
+    try repo.updateTitle(f.sibling.id, "Another trip")
+    try f.answer()
+    #expect(try repo.anchors(of: f.subject.id).first?.resolved == false)
+    #expect(try repo.fetch(f.subject.id)?.range == f.subject.range)
+    try repo.updateTitle(f.sibling.id, f.sibling.title)
+    try f.answer()
+    #expect(try repo.anchors(of: f.subject.id).first?.resolved == true)
+    #expect(try repo.fetch(f.subject.id)?.range.displayText == "before The wagon (1998)")
+}
+
 @Test func peopleRefMatchingAnAliasLinksWithoutAMention() throws {
     let env = try Env()
     let mom = try env.store.people.insertPerson(displayName: "Rosa")

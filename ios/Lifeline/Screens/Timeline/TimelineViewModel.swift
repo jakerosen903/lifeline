@@ -138,7 +138,7 @@ final class TimelineViewModel {
         flow.onAutoClose = { [weak self] in self?.refresh() }
         // New pairs from the pass become cards without a relaunch.
         Task { [weak self] in
-            await deps.duplicates.setOnFinished { written in
+            await deps.duplicates?.setOnFinished { written in
                 guard written > 0 else { return }
                 Task { @MainActor in self?.refresh() }
             }
@@ -168,7 +168,7 @@ final class TimelineViewModel {
     }
 
     /// "Try again" on "Not sorting right now".
-    func tryAgain() { deps.worker.requestStart(); refreshSorting() }
+    func tryAgain() { deps.worker?.requestStart(); refreshSorting() }
 
     /// What the page holds; zero shows the empty state. With a tag filter on, only the moments that match count.
     var memoryCount: Int {
@@ -368,19 +368,20 @@ final class TimelineViewModel {
         if next != card { card = next }
     }
 
-    /// Every pending card across sessions, newest session first, plus names still open. A kept
+    /// Pending cards across visible sessions, newest session first, plus names still open. A kept
     /// card open on screen stays as it is.
     private func waitingCards() throws -> [Card] {
         let store = deps.extractionStore
         let candidates = store.candidates
-        let pending = try store.sessions.listSessions().flatMap { try candidates.pending(in: $0.id) }
-        flow.reload(CardQueue.waiting(pending: pending,
+        let pending = try candidates.visiblePending()
+        let queue = CardQueue.waiting(pending: pending,
                                       segmentMemories: { (try? candidates.candidates(for: $0)) ?? [] },
-                                      candidate: { try? candidates.fetch($0) }))
+                                      candidate: { try? candidates.visibleCandidate($0) })
+        flow.reload(queue, isVisible: { (try? candidates.visibleCandidate($0)) != nil })
         var cards = flow.cards
         let shown = Set(cards.flatMap(\.withFollowUps).compactMap { if case .whoIsThis(_, let text) = $0 { PeopleRepository.normalize(text) } else { nil } })
         var seen = shown
-        cards += try store.people.mentions(status: .unresolved)
+        cards += try store.people.visibleUnresolvedMentions()
             .filter { seen.insert(PeopleRepository.normalize($0.text)).inserted }
             .map(Card.init)
         return cards
@@ -407,10 +408,10 @@ final class TimelineViewModel {
     private func firstQuestion(rows: [MemoryID: MemoryRow], birth: CivilDate?) throws -> (RelativeQuestion?, MemoryRow?) {
         let store = deps.extractionStore
         let anchors = try store.memories.allAnchors()
-        let all = try store.memories.allMemories()
+        let all = try store.memories.memoriesForDateQuestions()
         let refs = try all.map { try ref($0) }
         let placed = refs.filter(\.range.isPlaced)
-        for memory in all where !memory.isFloating && !memory.range.isConfirmed && !skippedQuestions.contains(memory.id) {
+        for memory in all where rows[memory.id] != nil && !memory.isFloating && !memory.range.isConfirmed && !skippedQuestions.contains(memory.id) {
             let me = try ref(memory)
             let mates = try siblings(of: memory, anchors: anchors, refs: refs)
             if let q = RelativeQuestions.question(for: me, anchors: anchors, placed: placed, siblings: mates, birthDate: birth, config: .default) {

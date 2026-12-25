@@ -192,10 +192,11 @@ public struct CardQueue: Equatable, Sendable {
     /// screen, where they were (after the same cards as before): the chips answered here, the
     /// chips the store still has pending, and any follow-up the store added meanwhile. A chip
     /// answered elsewhere leaves; a card with nothing left to ask that was not already complete
-    /// here leaves too. An untouched kept card is whatever the store says.
-    public mutating func keepOpen(from old: CardQueue) {
+    /// here leaves too. Recheck previously displayed content in case its source was hidden.
+    public mutating func keepOpen(from old: CardQueue, isVisible: (CandidateID) -> Bool = { _ in true }) {
         for (index, card) in old.cards.enumerated() {
-            guard case .kept(var k) = card, old.touched.contains(k.memoryCandidateID) else { continue }
+            guard case .kept(var k) = card, old.touched.contains(k.memoryCandidateID),
+                  isVisible(CandidateID(rawValue: k.memoryCandidateID)) else { continue }
             let wasComplete = k.isComplete
             var pending: [Card] = []
             if let i = cards.firstIndex(where: { $0.id == k.memoryCandidateID }) {
@@ -204,7 +205,9 @@ public struct CardQueue: Equatable, Sendable {
                 pending = fresh.followUps
                 cards.remove(at: i)
             }
-            k.followUps = k.followUps.filter { f in k.answered.contains(f.id) || pending.contains { $0.id == f.id } }
+            k.followUps = k.followUps.filter { f in
+                pending.contains { $0.id == f.id } || (k.answered.contains(f.id) && isVisible(CandidateID(rawValue: f.id)))
+            }
                 + pending.filter { f in !k.followUps.contains { $0.id == f.id } }
             k.answered = k.answered.filter { a in k.followUps.contains { $0.id == a } }
             if k.followUps.isEmpty || (k.isComplete && !wasComplete) { continue }

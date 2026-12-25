@@ -32,9 +32,13 @@ public actor ScriptedVoiceSession: VoiceSession {
     }
 
     public func start(writingTo audioURL: URL) async throws -> AsyncStream<VoiceEvent> {
-        try await Self.writeTone(to: audioURL, durationMs: (script.last?.range.end ?? 1_000) + 1_000)
+        // Leave several seconds after a midpoint seek even when there are no words.
+        let duration = script.last.map { $0.range.end + 1_000 } ?? 8_000
+        try await Self.writeTone(to: audioURL, durationMs: duration)
         let (stream, c) = AsyncStream<VoiceEvent>.makeStream()
         continuation = c
+        c.yield(.firstWrite(throughMs: 100))
+        c.yield(self.script.isEmpty ? .transcriptionUnavailable : .transcriptionReady)
         let script = self.script, intervalMs = self.intervalMs
         task = Task { [weak self] in
             for segment in script {

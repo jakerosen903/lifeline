@@ -173,11 +173,38 @@ struct TimelineScreen: View {
         }
     }
 
+    /// A local recording has no automatic memory cards. Give it a way back to the player.
+    private var latestRecording: HomeViewModel.Row? {
+        guard !viewModel.deps.allowsProcessing, viewModel.tagFilter == nil else { return nil }
+        return viewModel.home.rows.first { !$0.session.hiddenFromTimeline && $0.session.endedAt != nil }
+    }
+
     @ViewBuilder private var summarySection: some View {
         Section {
-            Text(viewModel.summary).font(.subheadline).foregroundStyle(Theme.secondaryText)
-                .listRowBackground(Color.clear)
-                .accessibilityIdentifier("timeline.summary")
+            if let row = latestRecording {
+                NavigationLink {
+                    SessionDetailScreen(session: row.session, deps: viewModel.deps)
+                } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(row.isPhotoStory ? "Latest photo story" : "Latest recording")
+                                .font(.system(.headline, design: .serif))
+                            Text(row.session.startedAt, format: .dateTime.month().day().year().hour().minute())
+                            Text(row.detail).foregroundStyle(Theme.secondaryText)
+                        }
+                        .font(.subheadline)
+                        .padding(.vertical, 4)
+                    } icon: {
+                        Image(systemName: "waveform").foregroundStyle(Theme.oliveText)
+                    }
+                }
+                .accessibilityIdentifier("timeline.latestRecording")
+            }
+            if viewModel.deps.allowsProcessing || viewModel.memoryCount > 0 {
+                Text(viewModel.summary).font(.subheadline).foregroundStyle(Theme.secondaryText)
+                    .listRowBackground(Color.clear)
+                    .accessibilityIdentifier("timeline.summary")
+            }
         }
     }
 
@@ -252,7 +279,8 @@ struct TimelineScreen: View {
         if let question = viewModel.question, let row = viewModel.questionRow {
             Section {
                 RefineCard(title: row.memory.title, bestGuess: row.rangeText, question: question,
-                           onChoose: { viewModel.answer($0) }, onKeep: { viewModel.keepForNow() })
+                           onChoose: { viewModel.answer($0) }, onKeep: { viewModel.keepForNow() },
+                           onTellMeWhen: { dateTarget = row })
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
             } header: {
@@ -263,7 +291,7 @@ struct TimelineScreen: View {
     }
 
     @ViewBuilder private var footer: some View {
-        if viewModel.memoryCount == 0 && viewModel.waiting.isEmpty {
+        if latestRecording == nil && viewModel.memoryCount == 0 && viewModel.waiting.isEmpty {
             ContentUnavailableView("Your story so far", systemImage: "book.closed",
                                    description: Text("Tap “Tell a story” and tell me about the house you grew up in."))
                 .listRowBackground(Color.clear)

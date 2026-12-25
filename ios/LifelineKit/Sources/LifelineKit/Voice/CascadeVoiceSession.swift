@@ -1,8 +1,8 @@
-import Foundation
+import AVFoundation
 
 /// The cascade voice session: it listens, and it speaks a turn through `output` when asked.
-/// One actor owns the file clock and feeds every chunk to the sink, the transcriber and the
-/// segmenter, in that order. The app's own words never reach a segment: while a turn plays the
+/// One actor owns the file clock. Only written chunks reach the speech queue and the
+/// segmenter. The app's own words never reach a segment: while a turn plays the
 /// segmenter hears silence, and words that echo a turn are removed when a segment closes.
 /// The person always wins: a partial with words the turn does not have cuts the turn. Requests
 /// ("shh", "keep going") are heard in finals, in the person's words only.
@@ -30,7 +30,15 @@ public actor CascadeVoiceSession: VoiceSession {
     private var lastChunkEndMs: Milliseconds = 0
     private var events: AsyncStream<VoiceEvent>.Continuation?
     private var sourceTask: Task<Void, Never>?
-    private var resultsTask: Task<Void, Never>?
+    /// Only a writer that opened a new file in this attempt can leave an empty container.
+    private var freshFile: URL?
+    private var framesWritten: AVAudioFramePosition = 0
+    private var speech: SpeechFeed?
+    private var speechReady = false
+    private var awaitingResumeWrite = false
+    private var writeFailed = false
+    private var stopTask: Task<Void, Error>?
+    private var segmentTask: Task<Void, Never>?
     private var closeWaiter: (segmentEndMs: Milliseconds, deadline: ContinuousClock.Instant, generation: Int, continuation: CheckedContinuation<Void, Never>)?
     private var waiterGeneration = 0
     private var isStopping = false
@@ -71,12 +79,24 @@ public actor CascadeVoiceSession: VoiceSession {
     public func start(writingTo audioURL: URL) async throws -> AsyncStream<VoiceEvent> {
         let (stream, continuation) = AsyncStream<VoiceEvent>.makeStream()
         events = continuation
-        try await sink.open(url: audioURL, format: source.format)
-        let results = try await transcriber.start(format: source.format)
-        let chunks = try await source.start()
-        resultsTask = Task { [weak self] in
-            for await result in results { await self?.handle(result) }
-            await self?.resultsEnded()
+        let chunks: AsyncStream<AudioSourceEvent>
+        do {
+            try Task.checkCancellation()
+            let fresh = !FileManager.default.fileExists(atPath: audioURL.path)
+            try await sink.open(url: audioURL, format: source.format)
+            if fresh { freshFile = audioURL }
+            try Task.checkCancellation()
+            chunks = try await source.start()
+            try Task.checkCancellation()
+        } catch {
+            await source.stop()
+            try? await closeFile()
+            continuation.finish()
+            events = nil
+            throw error
+        }
+        speech = SpeechFeed(source: source, transcriber: transcriber) { [weak self] event in
+            await self?.handleSpeech(event)
         }
         sourceTask = Task { [weak self] in
             for await event in chunks { await self?.handle(event) }
@@ -84,20 +104,49 @@ public actor CascadeVoiceSession: VoiceSession {
         return stream
     }
 
-    /// Order matters: drain the transcriber completely, then close the last segment(s), so the
-    /// owner's closing words (which often arrive only at finish) are stored and not dropped.
+    private func closeFile() async throws {
+        defer {
+            // A microphone startup failure can leave a nonempty M4A header. Never infer an
+            // empty recording from a failed media probe or an absent transcript.
+            if framesWritten == 0, let freshFile, sink is AudioFileWriter {
+                try? FileManager.default.removeItem(at: freshFile)
+            }
+            freshFile = nil
+        }
+        try await sink.close()
+    }
+
     public func stop() async throws {
+        if let stopTask { return try await stopTask.value }
         isStopping = true
+        let task = Task { try await self.finish() }
+        stopTask = task
+        try await task.value
+    }
+
+    /// Stop the input, drain every queued write and close the file before waiting for any last words.
+    private func finish() async throws {
+        defer {
+            events?.finish()
+            events = nil
+        }
         await cutTurn()
         await waitForOutputStop()
         await source.stop()
         await sourceTask?.value
+        var closeError: Error?
+        do { try await closeFile() } catch { closeError = error }
+        emit(.captureEnded(throughMs: lastChunkEndMs))
+        if let speech, !(await speech.finish(timeoutMs: timing.finalizeTimeoutMs)) {
+            disableSpeech()
+        }
+        speech = nil
+        resumeCloseWaiter()
+        await segmentTask?.value
         var closing: [MsRange] = []
         for event in segmenter.flush(atMs: lastChunkEndMs) {
-            if case .segmentEnded(let range) = event { closing.append(range) } else { await closeSegments([event]) }
+            if case .segmentEnded(let range) = event { closing.append(range) } else { closeSegments([event]) }
         }
-        await transcriber.finish()
-        await resultsTask?.value
         for range in closing {
             emit(.userPaused(afterMs: range.end))
             emit(.segmentClosed(takeSegment(range)))
@@ -106,9 +155,7 @@ public actor CascadeVoiceSession: VoiceSession {
             // Words after the last closed segment: a short closing remark, or late finals. Keep them.
             emit(.segmentClosed(takeSegment(MsRange(start: first.range.start, end: max(last.range.end, lastChunkEndMs)))))
         }
-        try await sink.close()
-        events?.finish()
-        events = nil
+        if let closeError { throw closeError }
     }
 
     /// Closes the thought in progress (the transcriber is asked to finalize) and stops capture.
@@ -119,17 +166,25 @@ public actor CascadeVoiceSession: VoiceSession {
         commandHeard = false
         await cutTurn()
         await source.pause()
-        await closeSegments(segmenter.flush(atMs: lastChunkEndMs))
+        closeSegments(segmenter.flush(atMs: lastChunkEndMs))
         log("paused at \(lastChunkEndMs) ms")
         emit(.paused)
     }
 
     public func resume() async throws {
-        guard isPaused else { return }
-        try await source.resume()
+        guard (isPaused || isInterrupted), !isStopping, !writeFailed else { return }
+        let wasPaused = isPaused
+        let wasInterrupted = isInterrupted
+        awaitingResumeWrite = true
         isPaused = false
-        log("resumed at \(lastChunkEndMs) ms")
-        emit(.resumed)
+        isInterrupted = false
+        do {
+            try await source.resume()
+        } catch {
+            isPaused = wasPaused
+            isInterrupted = wasInterrupted
+            throw error
+        }
     }
 
     @discardableResult
@@ -157,7 +212,9 @@ public actor CascadeVoiceSession: VoiceSession {
         return true
     }
 
-    private var canSpeak: Bool { events != nil && !isPaused && !isInterrupted && !isStopping }
+    private var canSpeak: Bool {
+        events != nil && speech != nil && !isPaused && !isInterrupted && !isStopping && !writeFailed && !awaitingResumeWrite
+    }
 
     public func acknowledge() async { log("acknowledge (no-op)") }
 
@@ -170,30 +227,58 @@ public actor CascadeVoiceSession: VoiceSession {
     // MARK: Source events
 
     private func handle(_ event: AudioSourceEvent) async {
+        guard !writeFailed else { return }
         switch event {
-        case .chunk(let chunk):
-            do { try await sink.write(chunk) } catch { emit(.failed("audio write: \(error)")) }
-            await transcriber.feed(chunk)
-            lastChunkEndMs = max(lastChunkEndMs, chunk.range.end)
+        case .chunk(let input):
+            guard input.buffer.frameLength > 0 else { return }
+            let endFrame = framesWritten + AVAudioFramePosition(input.buffer.frameLength)
+            let endMs = Int((Double(endFrame) * 1_000 / source.format.sampleRate).rounded())
+            let chunk = AudioChunk(buffer: input.buffer, startMs: lastChunkEndMs, durationMs: endMs - lastChunkEndMs,
+                                   levelDb: input.levelDb)
+            do {
+                try await sink.write(chunk)
+            } catch {
+                writeFailed = true
+                emit(.failed("Recording stopped. Checking what was saved…"))
+                // Closing waits for this very reader, so schedule it and return. The same stop task
+                // reports a failed close to the recorder, even if no screen is listening right now.
+                Task { try? await self.stop() }
+                return
+            }
+            let first = framesWritten == 0
+            framesWritten = endFrame
+            lastChunkEndMs = endMs
+            if first {
+                emit(.firstWrite(throughMs: endMs))
+                if speechReady { emit(.transcriptionReady) }
+            }
+            if awaitingResumeWrite, !isPaused, !isInterrupted {
+                awaitingResumeWrite = false
+                emit(.resumed)
+            }
+            if let speech, !speech.offer(chunk, ready: speechReady) { disableSpeech() }
             if chunk.startMs / 5_000 != (chunk.startMs - chunk.durationMs) / 5_000 {
                 log("level \(Int(chunk.levelDb)) dBFS at \(chunk.startMs) ms, pending words \(pendingWords.count)")
             }
             // The app's own voice must not open a segment or end a pause.
             let level = playing?.startMs != nil ? -Float.infinity : chunk.levelDb
-            await closeSegments(segmenter.observe(levelDb: level, startMs: chunk.startMs, durationMs: chunk.durationMs))
+            let changes = segmenter.observe(levelDb: level, startMs: chunk.startMs, durationMs: chunk.durationMs)
+            closeSegments(changes)
         case .interrupted:
             isInterrupted = true
             commandHeard = false
             await cutTurn()
-            await closeSegments(segmenter.flush(atMs: lastChunkEndMs))
+            closeSegments(segmenter.flush(atMs: lastChunkEndMs))
             emit(.interrupted)
         case .resumed:
+            guard !isPaused else { return }
             isInterrupted = false
-            emit(.resumed)
+            awaitingResumeWrite = true
         }
     }
 
-    private func closeSegments(_ segmenterEvents: [SegmenterEvent]) async {
+    /// Emit pauses and interruptions immediately. Only transcript delivery waits for final words.
+    private func closeSegments(_ segmenterEvents: [SegmenterEvent]) {
         for event in segmenterEvents {
             switch event {
             case .speechStarted(let ms):
@@ -208,15 +293,26 @@ public actor CascadeVoiceSession: VoiceSession {
             case .segmentEnded(let range):
                 commandHeard = false
                 emit(.userPaused(afterMs: range.end))
-                // Not awaited: a finalize that never returns must not block capture or stop().
-                let transcriber = self.transcriber
-                Task { await transcriber.finalize(throughMs: min(range.end, lastChunkEndMs)) }
-                await waitForFinals(throughMs: range.end)
-                let segment = takeSegment(range)
-                log("segment \(segment.range.start)-\(segment.range.end) ms, \(segment.words.count) words")
-                emit(.segmentClosed(segment))
+                // Final words may arrive late. Keep segment order without blocking a single write.
+                let previous = segmentTask
+                segmentTask = Task { [weak self] in
+                    await previous?.value
+                    await self?.close(range)
+                }
             }
         }
+    }
+
+    private func close(_ range: MsRange) async {
+        if speechReady, speech != nil {
+            let transcriber = self.transcriber
+            let finalizing = Task { await transcriber.finalize(throughMs: range.end) }
+            await waitForFinals(throughMs: range.end)
+            finalizing.cancel()
+        }
+        let segment = takeSegment(range)
+        log("segment \(segment.range.start)-\(segment.range.end) ms, \(segment.words.count) words")
+        emit(.segmentClosed(segment))
     }
 
     /// Every unclaimed word that starts before the segment's end belongs to it. Words that start
@@ -309,14 +405,31 @@ public actor CascadeVoiceSession: VoiceSession {
 
     // MARK: Transcriber results
 
-    /// The results stream ends on its own only when the framework gave up. Audio capture goes on,
-    /// so the session stays recordable; the person is told that words stopped.
-    private func resultsEnded() {
-        guard !isStopping else { return }
-        log("transcriber results ended before stop")
-        emit(.failed("The transcriber stopped. Audio is still being recorded."))
+    private func handleSpeech(_ event: SpeechFeed.Event) {
+        guard speech != nil else { return }  // a late result from a timed-out worker
+        switch event {
+        case .ready:
+            speechReady = true
+            if framesWritten > 0 { emit(.transcriptionReady) }
+        case .unavailable:
+            if !isStopping || !speechReady { disableSpeech() }
+        case .result(let result):
+            guard !writeFailed || result.range.end <= lastChunkEndMs else { return }
+            handle(result)
+        }
     }
-    private func handle(_ result: TranscriptResult) async {
+
+    private func disableSpeech() {
+        guard let speech else { return }
+        speech.cancel()
+        self.speech = nil
+        speechReady = false
+        resumeCloseWaiter()
+        if endPlayingTurn() { stopOutput() }
+        emit(.transcriptionUnavailable)
+    }
+
+    private func handle(_ result: TranscriptResult) {
         guard result.isFinal else {
             handlePartial(result)
             return

@@ -38,6 +38,12 @@ public struct SpokenTurn: Equatable, Sendable {
 /// Events from a voice session. The first four are the technical design's interface;
 /// the rest are what the session needs to store segments, store turns and react to the audio session.
 public enum VoiceEvent: Equatable, Sendable {
+    /// The sink has accepted its first nonempty buffer.
+    case firstWrite(throughMs: Milliseconds)
+    /// Closing the file establishes the final file clock even without a transcript.
+    case captureEnded(throughMs: Milliseconds)
+    case transcriptionReady
+    case transcriptionUnavailable
     case speechStarted(atMs: Milliseconds)
     case transcriptPartial(String)
     case transcriptFinal(TranscriptResult)

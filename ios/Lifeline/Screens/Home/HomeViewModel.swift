@@ -7,7 +7,13 @@ final class HomeViewModel {
     struct Row: Identifiable {
         let session: Session
         let segmentCount: Int
-        let durationText: String
+        /// A transcript can start late or end early. Only the file tells us how long a recording is.
+        var detail: String {
+            let moments = segmentCount == 0 ? "No transcript" : segmentCount == 1 ? "1 moment" : "\(segmentCount) moments"
+            let duration = session.verifiedDurationMs.map { Format.duration(ms: $0) }
+            return [duration, session.audioOutcome == .partial ? "Partial recording" : nil, moments]
+                .compactMap { $0 }.joined(separator: " · ")
+        }
         /// Segments of this recording still to be sorted (M6).
         var pendingCount = 0
         /// The session was about a photo; its list name says so.
@@ -84,10 +90,11 @@ final class HomeViewModel {
 
     func refresh() {
         do {
+            let allowsProcessing = deps.allowsProcessing
             rows = try deps.sessions.listSessions().map { session in
                 let segments = try deps.sessions.segments(in: session.id)
-                return Row(session: session, segmentCount: segments.count, durationText: Self.durationText(session, segments),
-                           pendingCount: segments.filter { $0.status == .pending }.count)
+                return Row(session: session, segmentCount: segments.count,
+                           pendingCount: allowsProcessing ? segments.filter { $0.status == .pending }.count : 0)
             }
             error = nil
         } catch {
@@ -121,6 +128,7 @@ final class HomeViewModel {
             return
         }
         do {
+            SegmentPlayer.stopActivePlayback()
             try deps.activateAudio()
         } catch {
             startError = .audio(error.localizedDescription)
@@ -187,7 +195,7 @@ final class HomeViewModel {
         startError = nil
     }
 
-    /// Finish: the cover swaps to the landing. A session with no words lands quietly.
+    /// Finish opens the recording even if transcription or sorting never started.
     /// The timeline refreshes last, so it reads the landed state and the cover's final state.
     func sessionEnded() {
         let ended = activeSession
@@ -195,10 +203,10 @@ final class HomeViewModel {
         lastWasPhoto = ended?.photo != nil
         deps.deactivateAudio()
         if let ended, let id = ended.state.sessionID, let session = try? deps.sessions.fetch(id),
-           !((try? deps.sessions.segments(in: id)) ?? []).isEmpty {
+           session.endedAt != nil, !session.landingChoiceMade, !session.hiddenFromTimeline {
             presented = .landing(LandingViewModel(session: session, heavy: ended.heavy, presentDanger: ended.presentDanger, deps: deps))
         } else {
-            if let id = ended?.state.sessionID { try? deps.sessions.markLanded(id) }
+            // A failed close must remain recoverable on next launch.
             presented = nil
         }
         refresh()
@@ -229,12 +237,5 @@ final class HomeViewModel {
         presented = nil
         refresh()
         if tellAnother, !lastWasPhoto { Task { await startSession(kind: .quick, subject: lastSubject) } }
-    }
-
-    /// Duration from the last segment's end; falls back to the wall clock for a session with no segments.
-    private static func durationText(_ session: Session, _ segments: [Segment]) -> String {
-        if let last = segments.map(\.endMs).max() { return Format.duration(ms: last) }
-        if let end = session.endedAt { return Format.duration(from: session.startedAt, to: end) }
-        return "–"
     }
 }

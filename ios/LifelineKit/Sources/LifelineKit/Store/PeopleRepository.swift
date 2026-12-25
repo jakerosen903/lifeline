@@ -220,6 +220,19 @@ public struct PeopleRepository: Sendable {
         try db.writer.read { try Mention.filter(Column("status") == status.rawValue).fetchAll($0) }
     }
 
+    /// Filter at the source, before the screen groups identical names from different recordings.
+    public func visibleUnresolvedMentions() throws -> [Mention] {
+        try db.writer.read { db in
+            try Mention.fetchAll(db, sql: """
+                SELECT m.* FROM mention m
+                JOIN segment g ON g.id = m.segment_id
+                JOIN session s ON s.id = g.session_id
+                WHERE s.hidden_from_timeline = 0 AND m.status = ?
+                ORDER BY m.rowid
+                """, arguments: [MentionStatus.unresolved.rawValue])
+        }
+    }
+
     public func mentions(in segment: SegmentID) throws -> [Mention] {
         try db.writer.read { try Mention.filter(Column("segment_id") == segment.rawValue).fetchAll($0) }
     }

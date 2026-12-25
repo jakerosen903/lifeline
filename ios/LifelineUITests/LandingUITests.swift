@@ -250,6 +250,62 @@ final class LandingUITests: XCTestCase {
     // MARK: - Resume and first open
 
     @MainActor
+    func testMissingAudioOffersRetryAndKeepsThePhotoStory() {
+        // This seed has a photo and transcript but no audio file.
+        let app = XCUIApplication.launchWithPhotoStory(opening: "second", ["-uiTesting-localOnly"])
+        XCTAssertEqual(app.staticTexts["landing.headline"].label, "We couldn’t verify this recording.")
+        XCTAssertFalse(app.buttons["recording.play"].exists)
+        let retry = app.buttons["recording.retry"]
+        XCTAssertTrue(app.waitHittable(retry, timeout: 5))
+        retry.tap()
+        XCTAssertTrue(app.waitHittable(retry, timeout: 5))
+        XCTAssertTrue(app.any("photoCard").exists)
+        app.buttons["landing.done"].tap()
+        XCTAssertTrue(app.waitHittable(app.buttons["home.start"], timeout: 10))
+        app.openSessions()
+        let row = app.buttons["home.sessionRow"].firstMatch
+        XCTAssertTrue(app.waitHittable(row, timeout: 5))
+        row.tap()
+        XCTAssertTrue(app.buttons["recording.retry"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.reveal(app.buttons["detail.segment"].firstMatch))
+    }
+
+    @MainActor
+    func testLocalRecordingWithoutTranscriptPlaysAfterRelaunch() {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "lifeline-local-\(UUID().uuidString)").path
+        let arguments = ["-uiTesting-db", dir, "-uiTesting-localOnly", "-uiTesting-noTranscript"]
+        let app = launchToTimeline(arguments: arguments)
+        app.startSession(review: false)
+        app.buttons["session.finish"].tap()
+        let play = app.buttons["recording.play"]
+        XCTAssertTrue(app.waitHittable(play, timeout: 10))
+        XCTAssertEqual(play.label, "Play full recording")
+        XCTAssertTrue(app.staticTexts["recording.noTranscript"].exists)
+        XCTAssertFalse(app.any("landing.stillSorting").exists)
+        XCTAssertFalse(app.any("landing.row").exists)
+        XCTAssertFalse(app.buttons["landing.review"].exists)
+        app.buttons["landing.done"].tap()
+        XCTAssertTrue(app.waitHittable(app.buttons["home.start"], timeout: 10))
+        app.terminate()
+
+        let again = launch(arguments: arguments)
+        XCTAssertTrue(again.waitHittable(again.buttons["home.start"], timeout: 10))
+        again.openSessions()
+        let row = again.buttons["home.sessionRow"].firstMatch
+        XCTAssertTrue(again.waitHittable(row, timeout: 5))
+        row.tap()
+        let scrubber = again.sliders["recording.seek"]
+        XCTAssertTrue(again.waitHittable(scrubber, timeout: 10))
+        scrubber.adjust(toNormalizedSliderPosition: 0.5)
+        let resume = again.buttons["recording.play"]
+        XCTAssertTrue(again.waitForLabel(resume, "Resume recording"))
+        resume.tap()
+        XCTAssertTrue(again.waitForLabel(resume, "Pause recording"))
+        XCTAssertTrue(again.waitForLabel(resume, "Play full recording", timeout: 10))
+        XCTAssertFalse(again.staticTexts["recording.error"].exists)
+    }
+
+    @MainActor
     func testResumeAfterKillOpensTheLanding() {
         let dir = FileManager.default.temporaryDirectory.appending(path: "lifeline-resume-\(UUID().uuidString)").path
         let app = launchToTimeline(arguments: ["-uiTesting-db", dir])
@@ -259,7 +315,8 @@ final class LandingUITests: XCTestCase {
         let again = launch(arguments: ["-uiTesting-db", dir])
         let headline = again.staticTexts["landing.headline"]
         XCTAssertTrue(headline.waitForExistence(timeout: 10), "a session cut short resumes at its landing")
-        XCTAssertEqual(headline.label, "Your first story is saved. Hear it back.")
+        XCTAssertEqual(headline.label, "Recovered part of your recording.")
+        XCTAssertEqual(again.buttons["recording.play"].label, "Play saved part")
         XCTAssertTrue(again.any("landing.row").waitForExistence(timeout: 10), "what was captured is there")
         again.buttons["landing.done"].tap()
         XCTAssertTrue(again.waitHittable(again.buttons["home.start"], timeout: 10))

@@ -2,6 +2,14 @@
 
 One entry per decision. Newest first. Status is Decided, Open, or Superseded.
 
+## 2026-12-20 · Local recording beta
+
+**Status** Decided for this beta. See [the recording spec](specs/2026-12-20-local-beta.md).
+
+The live iOS app records and plays originals with on-device transcription when available. It does not start AI services, including on upgrade or restore. A saved key cannot authorize a story. Earlier API setup and automatic backlog processing are suspended. Scripted tests retain their local substitutes. The CLI is independent.
+
+The first successful audio write starts the recording indication. Playback uses the file even when no transcript or suggestion exists. A backup counts only after a successful save. The previous timestamp cannot prove a save. A relative date answer must preserve the specific relation the person chose.
+
 ## 2026-11-20 · S7: Things is a shelf of tiles grouped by life period
 
 **Status:** Decided by the builder. The owner said to build with the builder's recommendations, and can overrule each one. Source: `docs/specs/2026-11-20-things-shelf.md`, `docs/plans/2026-11-20-things-shelf.md`, ledger `.superpowers/sdd/2026-11-20-things-shelf/rulings.md`.

@@ -70,7 +70,7 @@ private func collect(_ events: AsyncStream<VoiceEvent>, count: Int, timeoutMs: I
     let events = try await h.vs.start(writingTo: URL(fileURLWithPath: "/dev/null"))
     h.src.push(speechMs: 0..<500, silenceMs: 500..<2_500)
     let seen = try await collectUntil(events) { if case .userPaused = $0 { true } else { false } }
-    #expect(seen == [.speechStarted(atMs: 0), .userPaused(afterMs: 500)])
+    #expect(seen.filter { $0 != .transcriptionReady } == [.firstWrite(throughMs: 100), .speechStarted(atMs: 0), .userPaused(afterMs: 500)])
     try await h.vs.stop()
     var rest: [VoiceEvent] = []
     for await e in events { rest.append(e) }
@@ -150,11 +150,11 @@ private func collect(_ events: AsyncStream<VoiceEvent>, count: Int, timeoutMs: I
     h.src.push(speechMs: 0..<5_000)
     h.src.pushInterrupted()
     h.tr.push(TranscriptResult(text: "x", words: [w("x", 100, 400)], range: MsRange(start: 100, end: 400), isFinal: true))
-    let got = try await collectUntil(events) { $0 == .interrupted }
+    let got = try await collectUntil(events) { if case .segmentClosed = $0 { true } else { false } }
     #expect(got.contains(.userPaused(afterMs: 5_000)))
     let closed = got.compactMap { if case .segmentClosed(let s) = $0 { s } else { nil } }
     #expect(closed.map(\.range) == [MsRange(start: 0, end: 5_000)])
-    #expect(got.last == .interrupted)
+    #expect(got.contains(.interrupted), "the indicator pauses before the transcript finishes")
 }
 
 @Test func everyChunkReachesSinkAndTranscriberInOrder() async throws {
@@ -209,13 +209,14 @@ private func collect(_ events: AsyncStream<VoiceEvent>, count: Int, timeoutMs: I
     #expect(h.log.all.contains("pause 1000"))
 }
 
-@Test func resultsStreamEndingBeforeStopIsReportedAsFailure() async throws {
+@Test func resultsStreamEndingBeforeStopDoesNotStopCapture() async throws {
     let h = Harness()
     let events = try await h.vs.start(writingTo: URL(fileURLWithPath: "/dev/null"))
     h.tr.endResults()
-    let event = try await firstEvent(events) { if case .failed = $0 { true } else { false } }
-    guard case .failed(let message) = event else { Issue.record("expected failed"); return }
-    #expect(message.contains("transcriber"))
+    _ = try await firstEvent(events) { $0 == .transcriptionUnavailable }
+    h.src.push(speechMs: 0..<100)
+    _ = try await firstEvent(events) { $0 == .firstWrite(throughMs: 100) }
+    #expect(h.sink.written.count == 1)
     try await h.vs.stop()
 }
 
@@ -227,15 +228,15 @@ private func collect(_ events: AsyncStream<VoiceEvent>, count: Int, timeoutMs: I
     _ = try await firstEvent(events) { if case .transcriptFinal = $0 { true } else { false } }
     try await Task.sleep(for: .milliseconds(300))   // let the source task observe every pushed chunk
     try await h.vs.pause()
+    _ = try await firstEvent(events) { $0 == .paused }
     let closed = try await firstEvent(events) { if case .segmentClosed = $0 { true } else { false } }
     guard case .segmentClosed(let segment) = closed else { Issue.record("expected a segment"); return }
     #expect(segment.range == MsRange(start: 0, end: 4_000) && segment.words.count == 1, "pausing closes what was said")
     #expect(await h.src.paused)
-    _ = try await firstEvent(events) { if case .paused = $0 { true } else { false } }
     try await h.vs.resume()
-    _ = try await firstEvent(events) { if case .resumed = $0 { true } else { false } }
     // The next chunk follows on the same file clock: the source keeps counting frames, so the session accepts it as is.
     h.src.push(speechMs: 4_000..<7_000, silenceMs: 7_000..<9_000)
+    _ = try await firstEvent(events) { if case .resumed = $0 { true } else { false } }
     h.tr.push(TranscriptResult(text: "two", words: [TranscribedWord(text: "two", range: MsRange(start: 4_000, end: 4_300))], range: MsRange(start: 4_000, end: 4_300), isFinal: true))
     let second = try await firstEvent(events) { if case .segmentClosed(let s) = $0 { s.range.start >= 4_000 } else { false } }
     guard case .segmentClosed(let next) = second else { Issue.record("expected a second segment"); return }
@@ -287,7 +288,7 @@ private func settle(_ h: Harness, chunks: Int) async throws {
     try await settle(h, chunks: 60)
     h.output.finish()
     let during = try await collectUntil(events, isTurnEnded)
-    #expect(during == [.turnEnded(turn.id, atMs: 6_000, interrupted: false)], "no speech, pause or segment from the app's voice; saw \(during)")
+    #expect(during == [.firstWrite(throughMs: 100), .transcriptionReady, .turnEnded(turn.id, atMs: 6_000, interrupted: false)], "no speech, pause or segment from the app's voice; saw \(during)")
     #expect(h.sink.written.count == 60, "the audio file still records every chunk")
     // After the turn, the person's energy opens a segment again.
     h.src.push(speechMs: 6_000..<7_000)
@@ -311,6 +312,7 @@ private func settle(_ h: Harness, chunks: Int) async throws {
     await h.vs.say(SpokenTurn(id: InterviewerTurnID(), text: "And after that?"))
     #expect(h.output.played == [turn.text])
     try await h.vs.resume()
+    h.src.push(speechMs: 0..<0, silenceMs: 1_000..<1_100)
     #expect(try await collect(events, count: 1) == [.resumed], "the dropped turn emitted nothing")
 }
 
@@ -336,7 +338,7 @@ private func settle(_ h: Harness, chunks: Int) async throws {
     await h.vs.say(SpokenTurn(id: InterviewerTurnID(), text: "And after that?"))
     var rest: [VoiceEvent] = []
     for await e in events { rest.append(e) }
-    #expect(rest == [.turnEnded(turn.id, atMs: 0, interrupted: true)])
+    #expect(rest == [.turnEnded(turn.id, atMs: 0, interrupted: true), .captureEnded(throughMs: 0)])
     #expect(h.output.stops == 1 && h.output.played == [turn.text])
 }
 
@@ -360,7 +362,9 @@ private func settle(_ h: Harness, chunks: Int) async throws {
     await h.vs.say(SpokenTurn(id: InterviewerTurnID(), text: "Who lived next door?"))
     #expect(h.output.played.isEmpty)
     h.src.pushResumed()
-    #expect(try await collect(events, count: 1) == [.resumed], "the dropped turn emitted nothing")
+    h.src.push(speechMs: 0..<0, silenceMs: 0..<100)
+    let seen = try await collectUntil(events) { $0 == .resumed }
+    #expect(seen.first == .firstWrite(throughMs: 100) && seen.last == .resumed)
 }
 
 @Test func overlappingTurnsStayBalanced() async throws {
@@ -428,7 +432,7 @@ private func settle(_ h: Harness, chunks: Int) async throws {
     try await superseded.vs.stop()
     var rest: [VoiceEvent] = []
     for await e in events { rest.append(e) }
-    #expect(rest == [.turnEnded(newer.id, atMs: 0, interrupted: true)], "stop ends the unstarted newer turn too")
+    #expect(rest == [.turnEnded(newer.id, atMs: 0, interrupted: true), .captureEnded(throughMs: 0)], "stop ends the unstarted newer turn too")
 }
 
 @Test func aRefusedSayReturnsFalse() async throws {
@@ -607,6 +611,7 @@ private let houseTurn = "Tell me about the house."
     h.output.finish()
     _ = try await firstEvent(events, where: isTurnEnded)
     h.src.push(speechMs: 0..<0, silenceMs: 0..<400)   // 400 ms after the turn's end: past the 300 ms pad
+    _ = try await firstEvent(events) { $0 == .transcriptionReady }
     try await settle(h, chunks: 4)
     h.tr.push(partial("no questions", 400, 600))
     let request = final([w("no", 400, 500), w("questions", 500, 600)])
@@ -633,11 +638,14 @@ private let houseTurn = "Tell me about the house."
 @Test func aPauseEndsTheUtterance() async throws {
     let h = Harness()
     let events = try await h.vs.start(writingTo: URL(fileURLWithPath: "/dev/null"))
+    h.src.push(speechMs: 0..<0, silenceMs: 0..<100)
+    _ = try await firstEvent(events) { $0 == .transcriptionReady }
     let shh = final([w("shh", 0, 300)])
     h.tr.push(shh)
     #expect(try await collect(events, count: 2) == [.transcriptFinal(shh), .heard(.quiet)])
     try await h.vs.pause()
     try await h.vs.resume()
+    h.src.push(speechMs: 0..<0, silenceMs: 100..<200)
     _ = try await firstEvent(events) { $0 == .resumed }
     h.tr.push(shh)
     #expect(try await collect(events, count: 2) == [.transcriptFinal(shh), .heard(.quiet)])
@@ -681,4 +689,114 @@ private let houseTurn = "Tell me about the house."
     h.output.finish()
     #expect(try await collect(events, count: 1) == [.turnEnded(next.id, atMs: 2_000, interrupted: false)],
             "the barge-in's stop does not cut the next turn")
+}
+
+// MARK: Capture does not depend on transcription
+
+@Test func microphoneWritesImmediatelyWhileSpeechStartsAndReplaysItsPrefixInOrder() async throws {
+    let (gate, release) = AsyncStream<Void>.makeStream()
+    let tr = FakeTranscriber(startup: gate), sink = FakeAudioSink(), source = FakeAudioSource()
+    let voice = CascadeVoiceSession(source: source, sink: sink, transcriber: tr)
+    let events = try await voice.start(writingTo: URL(fileURLWithPath: "/dev/null"))
+    source.push(speechMs: 0..<1_000)
+    let first = try await firstEvent(events) { _ in true }
+    #expect(first == .firstWrite(throughMs: 100))
+    for _ in 0..<100 where sink.written.count < 10 { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(sink.written.count == 10 && tr.fed.isEmpty)
+    release.finish()
+    _ = try await firstEvent(events) { $0 == .transcriptionReady }
+    source.push(speechMs: 1_000..<1_200)
+    try await voice.stop()
+    #expect(tr.fed.count == 12 && tr.fed == sink.written)
+}
+
+@Test func speechTimeoutDropsTheEntirePrefixWithoutLosingAudio() async throws {
+    let (gate, release) = AsyncStream<Void>.makeStream()
+    let tr = FakeTranscriber(startup: gate), sink = FakeAudioSink(), source = FakeAudioSource()
+    let voice = CascadeVoiceSession(source: source, sink: sink, transcriber: tr)
+    let events = try await voice.start(writingTo: URL(fileURLWithPath: "/dev/null"))
+    source.push(speechMs: 0..<2_100)
+    _ = try await firstEvent(events) { $0 == .transcriptionUnavailable }
+    release.finish()
+    tr.push(final([w("late", 100, 300)]))
+    source.push(speechMs: 2_100..<2_400)
+    try await voice.stop()
+    #expect(sink.written.count == 24 && tr.fed.isEmpty && sink.closed)
+    for await event in events {
+        if case .transcriptFinal = event { Issue.record("A late transcription escaped") }
+        #expect(event != .transcriptionReady)
+    }
+}
+
+@Test func failedSpeechStartupFallsBackToRecordingWithoutAnInterviewer() async throws {
+    let tr = FakeTranscriber(failStart: true), sink = FakeAudioSink(), source = FakeAudioSource()
+    let voice = CascadeVoiceSession(source: source, sink: sink, transcriber: tr)
+    let events = try await voice.start(writingTo: URL(fileURLWithPath: "/dev/null"))
+    _ = try await firstEvent(events) { $0 == .transcriptionUnavailable }
+    source.push(speechMs: 0..<500)
+    #expect(await !voice.say(SpokenTurn(id: InterviewerTurnID(), text: "Question?")))
+    try await voice.stop()
+    #expect(sink.written.count == 5 && tr.fed.isEmpty)
+}
+
+@Test func thirdWriteFailureSealsOnlyTheSuccessfulPrefix() async throws {
+    let tr = FakeTranscriber(), sink = FakeAudioSink(failWrite: 3), source = FakeAudioSource()
+    let voice = CascadeVoiceSession(source: source, sink: sink, transcriber: tr)
+    let events = try await voice.start(writingTo: URL(fileURLWithPath: "/dev/null"))
+    source.push(speechMs: 0..<1_000)
+    _ = try await firstEvent(events) { if case .failed = $0 { true } else { false } }
+    tr.push(final([w("beyond", 250, 300)]))
+    try await voice.stop()
+    #expect(source.stopped && sink.closed)
+    #expect(sink.written.count == 2 && tr.fed == sink.written)
+    var rest: [VoiceEvent] = []
+    for await event in events { rest.append(event) }
+    #expect(rest.contains(.captureEnded(throughMs: 200)))
+    #expect(!rest.contains { if case .transcriptFinal = $0 { true } else { false } })
+}
+
+@Test func failedFirstWriteMakesNoRecordingClaimAndCloseFailureStillEndsTheStream() async throws {
+    let tr = FakeTranscriber(), sink = FakeAudioSink(failWrite: 1, failClose: true), source = FakeAudioSource()
+    let voice = CascadeVoiceSession(source: source, sink: sink, transcriber: tr)
+    let events = try await voice.start(writingTo: URL(fileURLWithPath: "/dev/null"))
+    source.push(speechMs: 0..<100)
+    await #expect(throws: FakeAudioSink.Failure.close) { try await voice.stop() }
+    var seen: [VoiceEvent] = []
+    for await event in events { seen.append(event) }
+    #expect(seen.contains { if case .failed = $0 { true } else { false } })
+    #expect(!seen.contains { if case .firstWrite = $0 { true } else { false } })
+    #expect(sink.written.isEmpty && tr.fed.isEmpty)
+}
+
+@Test func aStalledSpeechFinishCannotKeepTheWriterOpen() async throws {
+    let (gate, release) = AsyncStream<Void>.makeStream()
+    defer { release.finish() }
+    let tr = FakeTranscriber(finishing: gate), sink = FakeAudioSink(), source = FakeAudioSource()
+    let voice = CascadeVoiceSession(source: source, sink: sink, transcriber: tr, timing: .init(finalizeTimeoutMs: 50))
+    let events = try await voice.start(writingTo: URL(fileURLWithPath: "/dev/null"))
+    source.push(speechMs: 0..<100)
+    _ = try await firstEvent(events) { $0 == .transcriptionReady }
+    let stopping = Task { try await voice.stop() }
+    _ = try await firstEvent(events) { $0 == .transcriptionUnavailable }
+    #expect(sink.closed)
+    try await stopping.value
+}
+
+@Test func routeChangeWhilePausedDoesNotResumeUntilANewWrite() async throws {
+    let h = Harness()
+    let events = try await h.vs.start(writingTo: URL(fileURLWithPath: "/dev/null"))
+    h.src.push(speechMs: 0..<0, silenceMs: 0..<200)
+    _ = try await firstEvent(events) { $0 == .transcriptionReady }
+    try await h.vs.pause()
+    _ = try await firstEvent(events) { $0 == .paused }
+    h.src.pushInterrupted()
+    h.src.pushResumed()
+    _ = try await firstEvent(events) { $0 == .interrupted }
+    try await h.vs.resume()
+    h.src.push(speechMs: 0..<0, silenceMs: 8_000..<8_100)
+    try await h.vs.stop()
+    var rest: [VoiceEvent] = []
+    for await event in events { rest.append(event) }
+    #expect(rest.filter { $0 == .resumed }.count == 1)
+    #expect(h.sink.written.last == MsRange(start: 200, end: 300))
 }

@@ -14,7 +14,7 @@ struct LifelineApp: App {
             // Back in the foreground with moments still waiting: sorting starts again (M6). Not while a
             // session is live or landing: its own queue is sorting those segments.
             guard phase == .active, let deps = model.deps, model.home?.presented == nil, !deps.sortingStatus().pending.isEmpty else { return }
-            deps.worker.requestStart()
+            deps.worker?.requestStart()
         }
     }
 }
@@ -44,16 +44,18 @@ final class AppModel {
             self.deps = deps
             notice = ShellNotice(deps.launchNotice)
             hasProfile = try deps.profile.fetch() != nil
+            // Sessions and Timeline must see the recovery metadata on their first read.
+            let crashed = try SessionRecorder.recoverUnfinishedSessions(deps.sessions)
             let home = HomeViewModel(deps: deps)
             self.home = home
             let timeline = TimelineViewModel(deps: deps, home: home)
             self.timeline = timeline
             home.onSessionEnded = { [weak timeline] in timeline?.refresh() }
-            let crashed = try SessionRecorder.recoverUnfinishedSessions(deps.sessions)
             if let session = try deps.sessions.unlandedSessions().first {
                 if crashed.contains(where: { $0.id == session.id }) { print("[lifeline] resuming a session cut short") }
                 home.present(landing: LandingViewModel(resuming: session, deps: deps))
             }
+            guard deps.allowsProcessing else { return }
             // Off the main actor: the backfill loads the embedding model and walks every memory.
             Task.detached(priority: .utility) {
                 print("[matching] \(NLSentenceEmbedder.availability)")
@@ -64,9 +66,9 @@ final class AppModel {
                 } catch {
                     print("[matching] backfill failed: \(error)")
                 }
-                await deps.worker.start()
+                await deps.worker?.start()
                 // Then the duplicate pass: pairs the reconciler calls the same wait as cards.
-                await deps.duplicates.run()
+                await deps.duplicates?.run()
             }
         } catch {
             loadError = "Lifeline could not open its storage: \(error.localizedDescription)"

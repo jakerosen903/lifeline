@@ -34,7 +34,7 @@ public final class AVAudioEngineSource: AudioSource, @unchecked Sendable {
     /// What `schedule` takes. The mixer converts it to the output's rate.
     public let playbackFormat = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
 
-    private let engine = AVAudioEngine()
+    private var engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
     private let bufferMs: Int
     private let voiceProcessing: Bool
@@ -45,6 +45,7 @@ public final class AVAudioEngineSource: AudioSource, @unchecked Sendable {
     private var isInterrupted = false
     private var isStopped = false
     private var isPaused = false
+    private var tapInstalled = false
 
     public init(bufferMs: Int = 100, voiceProcessing: Bool = false) {
         self.bufferMs = bufferMs
@@ -57,11 +58,22 @@ public final class AVAudioEngineSource: AudioSource, @unchecked Sendable {
             control.async {
                 do {
                     self.tap.withLock { $0 = TapState(converter: nil, continuation: continuation, framesDelivered: 0) }
-                    // Voice processing changes the input format, so it comes before the tap reads it.
-                    if self.voiceProcessing { try self.attachPlayer() }
-                    try self.installTap()
+                    do {
+                        // Voice processing changes the input format, so enable it before the tap.
+                        if self.voiceProcessing { try self.attachPlayer() }
+                        try self.installTap()
+                        try self.engine.start()
+                    } catch where self.voiceProcessing {
+                        // Some routes accept a microphone but cannot run the echo canceller.
+                        // Retry on a fresh graph without a speaker. schedule refuses every turn.
+                        self.removeTap()
+                        self.engine.stop()
+                        if self.player.engine != nil { self.engine.detach(self.player) }
+                        self.engine = AVAudioEngine()
+                        try self.installTap()
+                        try self.engine.start()
+                    }
                     self.observeSession()
-                    try self.engine.start()
                     done.resume()
                 } catch {
                     done.resume(throwing: error)
@@ -89,8 +101,10 @@ public final class AVAudioEngineSource: AudioSource, @unchecked Sendable {
                 guard !self.isStopped else { done.resume(); return }
                 do {
                     try AVAudioSession.sharedInstance().setActive(true)
+                    if !self.tapInstalled { try self.installTap() }
                     if !self.engine.isRunning { try self.engine.start() }
                     self.isPaused = false
+                    self.isInterrupted = false
                     done.resume()
                 } catch {
                     done.resume(throwing: error)
@@ -102,10 +116,11 @@ public final class AVAudioEngineSource: AudioSource, @unchecked Sendable {
     public func stop() async {
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             control.async {
+                guard !self.isStopped else { done.resume(); return }
                 self.isStopped = true
                 for o in self.observers { NotificationCenter.default.removeObserver(o) }
                 self.observers = []
-                self.engine.inputNode.removeTap(onBus: 0)
+                self.removeTap()
                 self.stopPlayer()
                 self.engine.stop()
                 let continuation = self.tap.withLock { state in
@@ -179,6 +194,13 @@ public final class AVAudioEngineSource: AudioSource, @unchecked Sendable {
         input.installTap(onBus: 0, bufferSize: frames, format: inputFormat) { [weak self] buffer, _ in
             self?.deliver(buffer)
         }
+        tapInstalled = true
+    }
+
+    private func removeTap() {
+        guard tapInstalled else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        tapInstalled = false
     }
 
     // MARK: Tap callback (audio thread)
@@ -257,13 +279,9 @@ public final class AVAudioEngineSource: AudioSource, @unchecked Sendable {
     private func handleConfigurationChange() {
         guard !isStopped else { return }
         stopPlayer()
-        engine.inputNode.removeTap(onBus: 0)
-        do {
-            try installTap()
-            restartEngine()
-        } catch {
-            markInterrupted()
-        }
+        markInterrupted()
+        removeTap()
+        restartEngine()
     }
 
     private func markInterrupted() {
@@ -276,6 +294,7 @@ public final class AVAudioEngineSource: AudioSource, @unchecked Sendable {
         guard !isStopped, !isPaused else { return }   // a paused person stays paused through an interruption
         do {
             try AVAudioSession.sharedInstance().setActive(true)
+            if !tapInstalled { try installTap() }
             if !engine.isRunning { try engine.start() }
             if isInterrupted {
                 isInterrupted = false

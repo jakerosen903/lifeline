@@ -40,7 +40,7 @@ import Testing
         if case .turnEnded = event { break }
     }
     let elapsed = ContinuousClock.now - started
-    #expect(all == [.turnStarted(turn.id, atMs: 0), .turnEnded(turn.id, atMs: 1_050, interrupted: false)])
+    #expect(all == [.firstWrite(throughMs: 100), .transcriptionReady, .turnStarted(turn.id, atMs: 0), .turnEnded(turn.id, atMs: 1_050, interrupted: false)])
     #expect(elapsed >= .milliseconds(1_050), "the turn plays for 150 ms a word; it ended after \(elapsed)")
     try await session.stop()
 }
@@ -57,14 +57,14 @@ import Testing
         if case .speechStarted = event { break }
     }
     try await session.stop()
-    guard all.count == 3, case .turnEnded(let id, let endMs, let interrupted) = all[1] else {
+    guard all.count == 5, case .turnEnded(let id, let endMs, let interrupted) = all[3] else {
         Issue.record("expected start, cut, speech; saw \(all)")
         return
     }
-    #expect(all[0] == .turnStarted(turn.id, atMs: 0))
+    #expect(all[2] == .turnStarted(turn.id, atMs: 0))
     #expect(id == turn.id && interrupted, "the segment ends the turn, interrupted, before it starts")
     #expect(endMs < 1_650, "the turn ends where it was cut")
-    #expect(all[2] == .speechStarted(atMs: 0))
+    #expect(all[4] == .speechStarted(atMs: 0))
 }
 
 @Test func aTurnStillPlayingIsCutByTheNextOneAndByPause() async throws {
