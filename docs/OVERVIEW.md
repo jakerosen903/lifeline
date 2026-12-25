@@ -4,21 +4,21 @@
 
 ## An app that listens to your life and keeps it.
 
-You tell a story, a few minutes at a time. It is saved in your own voice the moment you speak, sorted while you get on with your day, and over weeks it grows into a timeline you can play back: chapters, stories, moments.
+You tell a story, a few minutes at a time. It is saved in your own voice the moment you speak, sorted while you get on with your day, and over weeks it grows into a timeline you can play back, with a page for every person, place and thing in it.
 
-Status: V1 built through M7, in daily use on Jake’s iPhone; M8, the spoken interviewer, in review · Updated October 26, 2026 (M7, M8)
+Status: V1 in daily use on Jake’s iPhone, built through M8 and the five-tab app; no pull requests open · Updated December 20, 2026
 
-**How to read this.** The first half (what we are building, what we are learning, and the glossary) is the product: about 10 minutes. The second half, “How it works under the hood”, is the engineering view and is optional.
+**How to read this.** The first half (what we are building, the app today, what we are learning, and the glossary) is the product: about 12 minutes. The second half, “How it works under the hood”, is the engineering view and is optional.
 
 ## What we are building
 
 Most journaling tools ask you to write. Most family-history tools ask you to fill in forms. Lifeline asks you to tell one story out loud, the way you would over lunch, and does the organizing itself, only when you agree to it. The intended rhythm is a few minutes a day, with the timeline growing over weeks rather than in one long sitting.
 
-1. **Talk.** On first open, choose “Tell a quick story” (one prompt, done when you are) or “Settle in” (more of a conversation: the next question arrives when the room goes quiet). Later, tap the record bar for a quick story, or its menu for “Settle in”. One speaker. The screen can lock. With M8, the app can also speak a little: the opening, a short reflection now and then, and never over you.
+1. **Talk.** On first open, choose “Tell a quick story” (one prompt, done when you are) or “Settle in” (more of a conversation: the next question arrives when the room goes quiet). Later, tap the record bar for a quick story, or its menu for “Settle in”. One speaker. The screen can lock. The app can also speak a little: the opening, a short reflection now and then, and never over you.
 2. **Saved.** The audio and an on-device transcript are written as you speak. Finishing never waits for anything else.
 3. **Sorted.** In the background, each completed thought goes to the extractor with the context it needs and comes back as possible memories.
 4. **Kept.** Keep, change or dismiss a card whenever you like, or never. Nothing merges, groups or gets a title without your tap.
-5. **Placed.** Moments land on a timeline as honest ranges (“during the Boston years”), on one spine, in stories, or on the shelf until a date turns up. Things that are not moments (a first car, a grandmother, a belief) become details on pages for the people, places, things and ideas they are about.
+5. **Placed.** Moments land on one timeline spine as honest ranges (“sometime between 1993 and 98”), in stories, or under “Not placed in time yet” until a date turns up. Things that are not moments (a first car, a grandmother, a belief) become details on pages for the people, places, things and ideas they are about.
 
 **The shape of the app.** The app opens on five tabs: Timeline, People, Places, Things and You. A record bar sits above the tab bar on every tab. Its label names the page: “Tell a story”, “Tell a story about Maya” or “Tell a story about yourself”. Tap the bar to start a quick story. Its menu holds “Settle in” and “Tell a story about a photo”. A session started from a page records that page as its subject and opens with a question about it. Sessions is a labeled button on Timeline. Each tab has a Search button (a magnifying glass) in its top bar (see “Search”). Settings is a labeled button on You, and You is a portrait of the person in their own words (see “You as a portrait”). “Names you mentioned” is in the overflow menu on People. People is a grid of tiles. A tile shows the person’s key photo, or a letter when there is no photo. Each tile shows the name and the person’s own words, such as “my sister”. A labeled row above the grid sorts it: “Most told”, “First in your story” or “By name”. The sort starts on “Most told” at each launch. Things is a shelf of tiles. A tile shows the thing’s key photo, or one line in the person’s own words on a sand face. It also shows the number of moments that name the thing. The tiles are in groups by period of life, oldest first, with the Timeline’s period names, such as “Teens · by your age”. The years the person gave with “Add dates” place a thing first. Otherwise its earliest dated moment places it. “Not placed in time yet” is the last group. A tile that a guessed date placed says “Placed by a guess”. A tile never shows a year or a date. A tap opens the thing’s page. The pages for people, places and things open from their tabs. A page, a memory and You can each hold photos (see “Photos”). A photo can also start a story (see “A photo starts a story”).
 
@@ -26,11 +26,11 @@ Most journaling tools ask you to write. Most family-history tools ask you to fil
 
 The result is three things at once: a **journal** for revisiting fond memories, an **autobiography** you can replay in your own voice, and, later, a **family record** where several people’s versions of the same Christmas sit side by side.
 
-The shape changed on the way. The first design imagined 30 to 60 minute oral-history sittings led by a spoken interviewer. Real use was a few minutes at a time, and a design review warned that cards, people, dates and session review stacked together would feel like maintaining a database. Both pushed the product toward a short daily practice in which keeping the story comes first and organizing it is optional. The interviewer is now coming back (M8), in a much quieter form: it reflects more than it asks, never fills a pause, and stops the moment you speak.
+The shape changed on the way. The first design imagined 30 to 60 minute oral-history sittings led by a spoken interviewer. Real use was a few minutes at a time, and a design review warned that cards, people, dates and session review stacked together would feel like maintaining a database. Both pushed the product toward a short daily practice in which keeping the story comes first and organizing it is optional. The interviewer came back in M8 in a much quieter form: it reflects more than it asks, never fills a pause, and stops the moment you speak. In November the single screen became five tabs, each shaped like what it holds, and photos and contacts joined the story.
 
 ![roadmap](figures/roadmap.svg)
 
-*Where the project stands. The top row is built and in use. In the bottom row, M8 is in review as three pull requests; the rest is designed and waiting. Privacy controls beyond hide, exclude and delete were deferred while Jake was the only user; see the open questions.*
+*Where the project stands. The top two rows are built and in daily use, and nothing is in review. The bottom row is designed or waiting on an owner’s call. Privacy controls beyond hide, exclude and delete were deferred while Jake was the only user; see the open questions.*
 
 | Milestone | What it added |
 | --- | --- |
@@ -42,7 +42,60 @@ The shape changed on the way. The first design imagined 30 to 60 minute oral-his
 | M5 Organize | A duplicate pass over kept memories; groups merge on one tap; a telling across a pause is one card; stories; a token-budgeted context packet. |
 | M6 Steady | A visible, restartable sorting status; “Your copy” export and restore; trim a telling to the words that belong to it. |
 | M7 Kinds and entities | Facts, feelings and goals leave the timeline. People, Places, Things and Ideas get pages; standing statements become their details; “About you”; free-text domain tags; extractor v6. |
-| M8 Interviewer *(in review)* | Three stacked PRs: the interviewer’s turns, recorded but silent; the fixed lines spoken on the phone with barge-in and “Quiet”; short model reflections behind a safety gate. A fourth step is the device run. |
+| M8 Interviewer | The app speaks a little: the fixed lines, then short model reflections behind a safety gate. Any speech stops it; “Quiet” silences it. Merged in three steps. |
+| Cards | Follow-ups (a tag, a story, a person) stay on the memory card as chips. A close that dismisses them can be undone. |
+| S1 Five tabs | Timeline, People, Places, Things, You, plus a record bar on every tab that names the page you are on. |
+| S2 Pages | A people grid, and one page layout for a person, place or thing: a life strip, what you said about it, who it is often with, its moments. |
+| S3 You | A portrait in your own words and voice: who you are, how it felt, what you think, what you are hoping for. |
+| S4 Photos | Photos on pages and memories, kept on the phone with location stripped. |
+| Photo story | Pick a favorite photo and tell its story. A photo card then offers its pages and its date, one tap each. |
+| S6 Timeline | One spine, a pinned life strip with a “During” line, chapters as tags with years only when said, and a life map. |
+| People and contacts | Guesses about a name are marked “Assumed”; a person can hold a contact; two people can be merged with Undo; extractor v8 tells two people with one name apart (built, not yet the default). |
+| S5 Search | Names and the words you said, from a Search button on every tab, all on the phone. |
+| S7 Things | A shelf of tiles grouped by life period, each a key photo or a quote in your words. |
+| Data repairs | One title names one story; the v7 rules for titles, groups and your own name run at launch. |
+
+## The app today
+
+Screens from the iPhone Simulator, taken when each feature was built (more in `docs/screenshots/`). The people and stories in them are invented test content.
+
+### Timeline, the home tab
+
+<img src="screenshots/sections-search/after-timeline.png" width="180" alt="Your story so far: the life strip and the spine">
+<img src="screenshots/timeline-card/after-during.png" width="180" alt="The “During” line names the chapters over the years on screen">
+<img src="screenshots/timeline-chapters/after-life-map.png" width="180" alt="The life map: chapters as bars on a year axis">
+<img src="screenshots/timeline-spine/after-open-story.png" width="180" alt="A relative question, never “what year?”">
+
+**1.** Your story so far: the life strip and the spine · **2.** The “During” line names the chapters over the years on screen · **3.** The life map: chapters as bars on a year axis · **4.** A relative question, never “what year?”
+
+### Telling a story
+
+<img src="screenshots/sections-shell/after-record-menu.png" width="180" alt="The record bar, with Settle in">
+<img src="screenshots/photo-story/02-favorites-grid.png" width="180" alt="A photo story opens on Favorites">
+<img src="screenshots/photo-story/03-session-with-photo.png" width="180" alt="“Tell me about this one.”">
+<img src="screenshots/photo-story/04-landing-card.png" width="180" alt="The landing: your recording is saved">
+<img src="screenshots/photo-card/02-card-after.png" width="180" alt="The photo card: pages and the photo’s date, one tap each">
+
+**1.** The record bar, with Settle in · **2.** A photo story opens on Favorites · **3.** “Tell me about this one.” · **4.** The landing: your recording is saved · **5.** The photo card: pages and the photo’s date, one tap each
+
+### People, places, things
+
+<img src="screenshots/sections-photos/after-people.png" width="180" alt="People: a grid of faces">
+<img src="screenshots/sections-pages/after-maya.png" width="180" alt="A person’s page">
+<img src="screenshots/sections-photos/after-memory.png" width="180" alt="A memory: your voice first, then photos">
+<img src="screenshots/things-shelf/after-shelf.png" width="180" alt="Things: a shelf by life period">
+<img src="screenshots/things-shelf/after-page-from-shelf.png" width="180" alt="A thing’s page">
+
+**1.** People: a grid of faces · **2.** A person’s page · **3.** A memory: your voice first, then photos · **4.** Things: a shelf by life period · **5.** A thing’s page
+
+### You, and search
+
+<img src="screenshots/sections-you/after-you-top.png" width="180" alt="You: a portrait in your own words">
+<img src="screenshots/sections-you/after-you-further.png" width="180" alt="How it felt, what you think, what you are hoping for">
+<img src="screenshots/sections-search/after-names.png" width="180" alt="Search: names and the words you said">
+
+**1.** You: a portrait in your own words · **2.** How it felt, what you think, what you are hoping for · **3.** Search: names and the words you said
+
 
 ## What we are learning
 
@@ -73,7 +126,13 @@ Jake has used each milestone on his own phone. Most changes since the first desi
 | After a recording the timeline said nothing, and it looked as if half was lost. | One quiet line says what is still sorting, or why sorting stopped, with Try again. | M6 |
 | The phone held the only copy of everything. | “Your copy”: one `.lifeline` file to export and restore, kept out of the cloud backup until the person shares it. | M6 |
 | Much of what Jake said was not a moment: a wall in his room, a first car, a belief. On the timeline these filled the shelf and drew “when?” questions. | Memories have kinds. Facts, feelings and goals leave the timeline and attach to the person, place, thing or idea they are about, each with a page. The app never asks for a date on a thing or a place. An idea’s title is the person’s own words. | M7 |
-| The app gave nothing back while Jake talked. | The app speaks briefly: one opening, an occasional reflection in Settle in, the fixed lines. Any speech stops it; “shh” or one tap makes it quiet; its words never enter the person’s transcript. | M8 (in review) |
+| The app gave nothing back while Jake talked. | The app speaks briefly: one opening, an occasional reflection in Settle in, the fixed lines. Any speech stops it; “shh” or one tap makes it quiet; its words never enter the person’s transcript. | M8 |
+| After a month, one screen carried everything, and six unlabeled icons led away from it. | Five labeled tabs, each shaped like what it holds: a spine, a grid of faces, a shelf, a portrait. Search on every tab. The record bar names the page, so a story can start from a person or a thing. | S1–S7 |
+| Most moments sat outside every chapter, empty chapters could not be removed, and the timeline read as a list. | One spine. A chapter is a name with the years you said, shown as a tag, a “During” line and a bar on the life map. Periods come from your age. | S6 |
+| A roommate’s story was filed under a friend with the same name, with no sign of a guess. | Every guess about a name shows “Assumed” until you settle it. A person can hold a contact; two people can be merged, with Undo. | People |
+| “Our parents” was saved as a name for Jake’s father, and a feeling got the title “our most formative experiences together”. | A group phrase is never one person. A fact, feeling or goal shows as your quote, with no made-up title. | Repairs |
+| Follow-ups as separate cards read as random. | They stay on their memory card as chips. A close that dismisses them can be undone. | Cards |
+| A picker that opens on the whole library is a weak prompt. | A photo story opens on Favorites. The app asks for photo access once, reads only that album and the photo picked, and never writes. | Photo story |
 | A wind-down mock-up followed a grief story with “something lighter” about the same person. | A neutral closing line after a heavy session; no organizational prompt during a heavy moment; the disclosure flag tells past narration from present danger. | Review, M4 |
 
 ### Why memories cluster where they do
@@ -162,23 +221,31 @@ These words have specific meanings in the app, the designs and the code.
 | Memory (moment) | One scene the person kept. The code says memory; the designs often say moment. |
 | Telling | One time a memory was told, with its own audio. The same memory told on two days is one memory with two tellings. |
 | Story | Related memories grouped together, often told across several sessions. |
-| Chapter | A wider stretch of life, titled in the person’s own words (“The Boston years”). |
+| Chapter | A name the person gives to a stretch of life (“Maple Street”). It has years only when the person said them. A moment in it shows one tag. |
 | Collection | A theme that crosses chapters (“Family trips”). |
 | Card | A suggestion from the app: a possible memory, “Who’s this?”, “Same as X?”, “Are these the same?”. Nothing changes until the person taps. |
 | Sorting | The background work that turns a recording into cards. It never blocks finishing. |
 | Check this | The label on any guessed detail (a year, a person) until the person settles it. |
-| Shelf | Where a memory with no date and no collection waits. It counts just as much as a dated one. |
+| Not placed in time yet | Where a memory with no date waits on the Timeline (once called the shelf). It counts just as much as a dated one. |
 | Kind | What a memory is: a moment (an event, or other), or a fact, feeling or goal. Only moments go on the timeline. |
 | Entity | A person, place, thing or idea with a page of its own. |
 | Detail | A standing statement attached to an entity (“the house had a blue door”). The details about the person show on You, under “Who you are”. |
 | Turn | Something the app says out loud (M8). Stored apart from the person’s words, never made into a memory. |
 | Stated date | A date the person gave with “Tell me when”, shown exactly as said. The app never invents one. |
+| Tab | One of the five sections: Timeline, People, Places, Things, You. |
+| Record bar | “Tell a story” above the tabs. It names the page you are on, and a story started there is about that page. |
+| Life strip | One line from birth to now, with a tick for each dated moment. On the Timeline, on each page and on You. |
+| Life period | “Childhood”, “Teens”, “Twenties”: computed from age only. Any other name comes from the person. |
+| Life map | The sheet that shows every chapter as a bar on a year axis, where a chapter is renamed, dated or removed. |
+| Assumed | The mark on a link the app chose from a name alone, until the person settles it. |
+| Key photo | The photo a page shows first: the face on People, the tile on Things. |
+| Photo story | A quick story that starts from one photo the person picks. |
 
 ---
 
 ## How it works under the hood
 
-Optional for product readers. This section follows Simplified Technical English (ASD-STE100): short sentences, one instruction per sentence, active voice, and “must” for requirements. It describes V1 as built through M7, and M8 as it stands in review.
+Optional for product readers. This section follows Simplified Technical English (ASD-STE100): short sentences, one instruction per sentence, active voice, and “must” for requirements. It describes V1 as built on `main` on December 20, 2026.
 
 ### 1. System overview
 
@@ -202,7 +269,7 @@ Recording continues when the screen locks. An interruption or a route change pau
 
 A segmenter ends a segment after 1.8 seconds of silence. A segment must contain at least 3 seconds of speech. A segment is a unit of capture, not a unit of story. One story can span several segments.
 
-The voice session is a protocol. On `main`, the app ships `ListenOnlyVoiceSession`; its `say`, `acknowledge` and `interrupt` commands do nothing. M8 renames it `CascadeVoiceSession` and makes the commands real behind the same protocol (section 10).
+The voice session is a protocol. The app ships `CascadeVoiceSession` (section 10). A realtime speech model can replace it behind the same protocol.
 
 ### 3. Sorting
 
@@ -210,7 +277,9 @@ A sorting worker reads pending segments from the store. Finishing a session must
 
 For each segment the worker builds a context packet. The packet holds the profile text, the people and their aliases, the chapters, related earlier moments, the pending cards of the session, and the stories. It also holds the people of the recording so far, by handle (PC-d). A card from `v6` gives no handle, so with `v6` this section is empty. The packet has a ceiling of 6,000 tokens. When the packet is too large, the builder removes whole entries from the least relevant section first. It never removes the profile text.
 
-The worker sends the segment and the packet to the extractor. The default model is `claude-opus-5-5` at low effort, with a strict JSON schema. The prompt is versioned (extractor v6). Each candidate records the prompt version. A new version adds candidates. It never edits a kept memory.
+The worker sends the segment and the packet to the extractor. The default model is `claude-opus-5-5` at low effort, with a strict JSON schema. The prompt is versioned. The default is extractor v6. Each candidate records the prompt version. A new version adds candidates. It never edits a kept memory.
+
+Prompt v8 is built and is not the default (see “Handles”). The owner decides after a comparison run on invented stories. The v7 rules for titles, groups of people and the owner’s name run in code on v6 output, and a launch repair applies them to the archive once.
 
 The API key is in the Keychain. It must never be in the build, the repository or a log. Without a key, the app saves recordings and the segments wait.
 
@@ -372,9 +441,9 @@ Each offer is a tap, has no “No” button and stores nothing when ignored. A d
 
 On the session’s page, “Remove the photo from this story” asks first. The viewer offers “Tell its story” only where a session can start, so not inside a landing’s review. The landing’s delete dialog adds “Its photo goes too.” A delete of a session removes its photo at once when nothing else holds it.
 
-### 10. The spoken interviewer (M8, in review)
+### 10. The spoken interviewer (M8)
 
-M8 is three stacked pull requests. PR A records the interviewer’s turns and shows them as text, silently. PR B speaks the fixed turns. PR C adds model turns. A fourth step is the device run.
+M8 was built in three steps. The first step records the interviewer’s turns and shows them as text, silently. The second step speaks the fixed turns. The third step adds model turns.
 
 The turn policy is a pure function of events and a clock. Silence is its default. It must not start a turn while the person speaks. It must not speak two turns without a closed segment between them. After a question, the next two turns must not be questions. The next question after a quiet stays on screen only; the app never fills a pause by voice.
 
@@ -387,27 +456,27 @@ The voice is on-device (`AVSpeechSynthesizer`), through the same audio engine as
 ### Designed, not built
 
 - **Replay (M9).** “Listen at this level”: a playlist in the person’s voice for a story, a chapter or a life, with narration added only later and only as the person approves it.
-- **Navigation by level.** Life, chapter, story and moment as one zoomable view in the manner of Photos, with a year scrubber on the edge.
+- **Places with pins (S8), then guessed locations (S9).** The person sets a place’s pin on a map. The app looks nothing up by itself until the owner allows it, because a geocoder answers “Grandma’s kitchen” with a confident wrong place.
+- **Extractor v7 and a second read.** A v7 prompt re-reads the archive; each change it finds is a suggestion the person approves. Prompt v8 (people handles) waits on its comparison.
+- **Navigation by level.** Life, chapter, story and moment as one zoomable view in the manner of Photos. The life strip and the life map are the first pieces.
 - **Protect, when others use the app.** A privacy screen with Share and a Local-only session chosen before recording; span-level deletion that keeps playback offsets; re-running a new extractor version from inside the app.
 - **Phase 2: props.** Phase 1.5 built one Favorite photo as a prompt (see “A photo starts a story”). Phase 2 adds photos as anchors: clusters of photos, the places PhotoKit gives, people tagged by hand, and a face model only after an evaluation against those tags. Then music from an era.
 - **Phase 3: family.** Per-memory sharing, several perspectives on one event, questions for each other, and a read-only web viewer.
 
 > **Next.**
 >
-> - Merge the shell pull request, then run its device checklist (`docs/plans/2026-11-15-sections-device-check.md`).
-> - Merge the search pull request, then run its device checklist (`docs/plans/2026-11-16-sections-search-device-check.md`).
-> - Build the next parts of the five-sections plan (`docs/plans/2026-11-15-sections.md`).
-> - Merge M8’s three pull requests in order. Run its device checklist: echo, barge-in within half a second, voice quality, and the safety gate.
-> - Run the recording study now that V1 exists: 5 to 8 people, ten minutes each, scored with the app’s evaluation command.
-> - Settle the open product questions below, starting with what a second user needs.
-> - Engineering meanwhile tunes the starting numbers on real recordings.
-> - Then choose the next build: replay (M9).
+> - Run extractor v8’s comparison on invented stories and decide whether it becomes the default.
+> - Watch two weeks of real use of the five tabs before Places gets its map (S8, `docs/plans/2026-11-15-sections.md`).
+> - Then choose the next large build: replay (M9), or the “protect” work a second user needs.
+> - The recording study is still waiting: 5 to 8 people, ten minutes each, scored with the app’s evaluation command.
 
 ### Open questions
 
 - Does a gentle daily nudge belong in V1 at all, given that streaks and counters are ruled out?
 - How much may the app write? Verbatim quotes assembled into stories, or prose it composes in the person’s style?
 - A cloud voice would sound better than the on-device one, but it changes the data posture. Does that trade belong in V1?
+- May the second read of the archive change a memory’s kind (a moment to a feeling, say)? The owner wants to see v7’s output on the whole archive first.
+- You draws the life strip from moments linked to the owner as a person, and new recordings no longer add that link. Should it read every dated moment instead?
 - A second person is starting to use the app. Is “each person’s recordings stay on their own phone” enough for now, or must part of “protect” (sharing controls, Local-only, finer deletion) ship first?
 
-Companion material: the [grounding principles](https://claude.ai/artifact/VUpLNWEM86y4UHSbCgTHhE) (the research behind the nine principles), the [design canvas](https://claude.ai/artifact/6vReaCCBrkFqzSkMk6JfRN) (start with the “Review revisions” row, R1 to R9), and the [repository](https://github.com/jakerosen903/lifeline), which holds the decision log, one spec and one plan per milestone, and the code.
+Companion material: the [grounding principles](https://claude.ai/artifact/VUpLNWEM86y4UHSbCgTHhE) (the research behind the nine principles), the [design canvas](https://claude.ai/artifact/6vReaCCBrkFqzSkMk6JfRN) (start with the “Review revisions” row, R1 to R9), the screenshots in `docs/screenshots/` (before-and-after screens for each step), and the [repository](https://github.com/jakerosen903/lifeline), which holds the decision log, one spec and one plan per milestone, and the code.
