@@ -2,6 +2,12 @@
 
 One entry per decision. Newest first. Status is Decided, Open, or Superseded.
 
+## 2026-12-20 · Rescue copies and restore checks
+
+**Status** Decided for the local beta. See [backup validation](specs/2026-12-20-backup-validation.md).
+
+The database snapshot determines which media to copy. A person can explicitly save an incomplete rescue copy when a file is missing or unreadable. A rescue copy cannot advance Last export or replace the current archive. Before a restore, verify the contents against the manifest, test migration on a temporary copy and check media independently. Keep the earlier safety copy and the restartable swap.
+
 ## 2026-12-20 · Delete a recording from Sessions
 
 **Status** Decided for the local beta. See [deleting a recording](specs/2026-12-20-recording-deletion.md).

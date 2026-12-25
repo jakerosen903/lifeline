@@ -70,7 +70,9 @@ Other launch arguments you can add next to `-uiTesting` (see `ios/Lifeline/Depen
 
 An upgrade or restore keeps existing recordings and suggestions. The app retires unsent requests without deleting the words. If a key was saved earlier, you can remove it under **You → Settings → Story processing**. This beta creates no new AI suggestions. The separate developer CLI still supports explicit model experiments.
 
-Use **You → Settings → Save archive to Files** to export a copy. Check the destination before relying on the file. Last export changes only after Files reports a successful save. It does not verify a future restore.
+Open an older story in **Timeline → Sessions** to play or [delete that recording](docs/specs/2026-12-20-recording-deletion.md). Deleting a memory on Timeline keeps the recording. Neither action changes previous exports.
+
+Use **You → Settings → Save archive to Files** to export a copy. Last export changes only after Files reports a successful save of a complete archive. If media is missing or unreadable, you can [save a rescue copy](docs/specs/2026-12-20-backup-validation.md) of what remains. An incomplete copy cannot replace a library. Test a restore on a separate installation before relying on the backup.
 
 ### Run the tests
 

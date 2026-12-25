@@ -38,6 +38,8 @@ public actor PhotoLibrary {
 
     /// Deletes the file of a photo whose row is already gone. A file that will not delete waits for the next sweep.
     func removeFile(of gone: Photo) {
+        ArchiveAccess.lock.lock()
+        defer { ArchiveAccess.lock.unlock() }
         try? FileManager.default.removeItem(at: url(for: gone))
     }
 
@@ -50,6 +52,8 @@ public actor PhotoLibrary {
 
     /// The session lets go of its photo; when nothing else holds the photo, its row and then its file go.
     public func removeFromStory(_ session: SessionID) throws {
+        ArchiveAccess.lock.lock()
+        defer { ArchiveAccess.lock.unlock() }
         guard let gone = try photos.letGo(of: session) else { return }
         // As in `remove`: a file that will not delete is a file with no row, and the next sweep takes it.
         try? FileManager.default.removeItem(at: directory.appending(path: gone.fileName))
@@ -100,6 +104,8 @@ public actor PhotoLibrary {
 
     /// Unlinks; when no page is left, deletes the row, then the file.
     public func remove(_ photo: PhotoID, from subject: PhotoSubject) throws {
+        ArchiveAccess.lock.lock()
+        defer { ArchiveAccess.lock.unlock() }
         guard let gone = try photos.unlink(photo, from: subject) else { return }
         // The row is already gone. A file that will not delete is a file with no row: the next sweep takes it.
         try? FileManager.default.removeItem(at: directory.appending(path: gone.fileName))
@@ -136,6 +142,8 @@ public actor PhotoLibrary {
     /// call after launch must go through the actor.
     @discardableResult
     public static func sweep(root: URL, photos: PhotoRepository) throws -> Swept {
+        ArchiveAccess.lock.lock()
+        defer { ArchiveAccess.lock.unlock() }
         let directory = try PhotoLocation.directory(under: root)
         let expected = PhotoLocation.path(under: root.resolvingSymlinksInPath())
         guard directory.resolvingSymlinksInPath().standardizedFileURL.path == expected.standardizedFileURL.path

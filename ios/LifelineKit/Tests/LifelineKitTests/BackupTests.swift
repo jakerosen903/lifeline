@@ -21,7 +21,11 @@ private struct Root {
             let share = (memories - made) / (sessions - i) + ((memories - made) % (sessions - i) > 0 ? 1 : 0)
             let texts = (0..<max(1, share)).map { "the garden had a pomegranate tree \(i) \($0)" }
             let (id, segs) = try StoreFixtures.session(in: store.sessions, segments: texts)
-            try Data(repeating: UInt8(i + 1), count: 1_000 * (i + 1)).write(to: AudioLocation.url(for: id, under: url))
+            let audio = try AudioLocation.url(for: id, under: url)
+            try BackupTone.write(to: audio, hz: 440 + 40 * Double(i))
+            var session = try #require(try store.sessions.fetch(id))
+            session.audioPath = audio.lastPathComponent
+            try store.sessions.update(session)
             for seg in segs where made < memories {
                 try StoreFixtures.memory(in: store.memories, candidates: store.candidates, segment: seg.id, title: "Memory \(made)")
                 made += 1
@@ -124,6 +128,13 @@ private func archives(in dir: URL) throws -> [URL] {
     try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).filter { $0.pathExtension == "lifeline" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
 }
 
+private func breakPhotoReference(in directory: URL) throws {
+    var config = Configuration()
+    config.foreignKeysEnabled = false
+    let queue = try DatabaseQueue(path: directory.appending(path: Backup.databaseName).path, configuration: config)
+    try queue.write { db in try db.execute(sql: "UPDATE session SET subject_photo_id = 'missing'") }
+}
+
 // MARK: - Photos (S4)
 
 private func isExcluded(_ url: URL) throws -> Bool {
@@ -149,7 +160,9 @@ private func stagedRestore() throws -> (target: Root, documents: URL) {
         let archive = source.url.appending(path: Backup.defaultFileName(now: noon))
         #expect(archive.lastPathComponent == "Lifeline-2026-10-24.lifeline")
         let manifest = try Backup.export(root: source.url, appVersion: "1.0 (7)", to: archive, database: source.db)
-        #expect(manifest.sessions == 2 && manifest.memories == 3 && manifest.audioFiles == 2 && manifest.audioBytes == 3_000)
+        let bytes = try source.audioBytes()
+        #expect(manifest.sessions == 2 && manifest.memories == 3 && manifest.audioFiles == 2)
+        #expect(manifest.audioBytes == bytes.values.reduce(Int64(0)) { $0 + Int64($1.count) })
         #expect(manifest.schemaVersion == Migrations.currentSchemaVersion && manifest.appVersion == "1.0 (7)")
         #expect(try Backup.inspect(archive) == manifest)
 
@@ -161,8 +174,8 @@ private func stagedRestore() throws -> (target: Root, documents: URL) {
         #expect(try Backup.applyPendingRestore(root: target, safetyCopyDirectory: documents))
         let restored = ExtractionStore(try AppDatabase.open(at: target.appending(path: "Lifeline/lifeline.sqlite")))
         #expect(try restored.sessions.listSessions().count == 2 && (try restored.memories.allMemories()).count == 3)
-        let bytes = try source.audioBytes()
         let restoredDir = try AudioLocation.directory(under: target)
+        #expect(try Set(restored.sessions.listSessions().map(\.audioPath)) == Set(bytes.keys))
         for (name, data) in bytes { #expect(try Data(contentsOf: restoredDir.appending(path: name)) == data) }
         #expect(try String(contentsOf: target.appending(path: "Lifeline/pauses.log"), encoding: .utf8) == "paused once\n")
         #expect(!FileManager.default.fileExists(atPath: target.appending(path: "Lifeline-restore-pending.json").path))
@@ -172,6 +185,9 @@ private func stagedRestore() throws -> (target: Root, documents: URL) {
     @Test func exportedDatabaseMatchesTheSourceUnderConcurrentWrites() async throws {
         let source = try Root(sessions: 1, memories: 1)
         let before = try source.store.sessions.listSessions().count
+        // The concurrent StoreFixtures rows all point at a.m4a. Finish that file
+        // before the first insert, so every possible snapshot has playable audio.
+        try BackupTone.write(to: AudioLocation.directory(under: source.url).appending(path: "a.m4a"))
         let writer = Task.detached { [sessions = source.store.sessions] in
             for _ in 0..<40 { _ = try? StoreFixtures.session(in: sessions, segments: ["more"]) }
         }
@@ -208,9 +224,23 @@ private func stagedRestore() throws -> (target: Root, documents: URL) {
         let queue = try DatabaseQueue(path: oldRoot.appending(path: "Lifeline/lifeline.sqlite").path, configuration: config)
         try Migrations.migrator.migrate(queue, upTo: "v7")
         try queue.write { try $0.execute(sql: "insert into session (id, started_at, ended_at, audio_path, stage_log, landing_choice_made) values ('s1', '2026-10-01', '2026-10-01', 'a.m4a', '[]', 1)") }
+        // A pre-photo manifest could not warn about missing media. Probe its actual files.
+        let rescue = oldRoot.appending(path: "missing.lifeline")
+        try Backup.export(root: oldRoot, appVersion: "0.9", to: rescue)
+        let missing = try Backup.rewritingManifest(of: rescue) {
+            $0.photoFiles = nil
+            $0.photoBytes = nil
+            $0.unreadableAudio = nil
+            $0.unreadablePhotos = nil
+        }
+        #expect(throws: Backup.IncompleteMedia(unreadableAudio: 1, unreadablePhotos: 0)) {
+            try Backup.stage(missing, root: target, appVersion: "1.0", safetyCopyDirectory: documents)
+        }
+        #expect(try !Backup.applyPendingRestore(root: target, safetyCopyDirectory: documents))
+        try BackupTone.write(to: AudioLocation.directory(under: oldRoot).appending(path: "a.m4a"))
         let oldArchive = oldRoot.appending(path: "old.lifeline")
         let old = try Backup.export(root: oldRoot, appVersion: "0.9", to: oldArchive)
-        #expect(old.schemaVersion == "v7" && old.sessions == 1)
+        #expect(old.schemaVersion == "v7" && old.sessions == 1 && old.audioFiles == 1)
         _ = try Backup.stage(oldArchive, root: target, appVersion: "1.0", safetyCopyDirectory: documents)
         #expect(try Backup.applyPendingRestore(root: target, safetyCopyDirectory: documents))
         let opened = try AppDatabase.open(at: target.appending(path: "Lifeline/lifeline.sqlite"))
@@ -246,12 +276,13 @@ private func stagedRestore() throws -> (target: Root, documents: URL) {
         let documents = try docs()
         _ = try Backup.stage(archive, root: phone.url, appVersion: "1.0", database: phone.db, safetyCopyDirectory: documents)
         // The person keeps using the app before closing it: one more recording.
+        try BackupTone.write(to: AudioLocation.directory(under: phone.url).appending(path: "a.m4a"))
         _ = try StoreFixtures.session(in: phone.store.sessions, segments: ["told after Replace was tapped"])
         #expect(try Backup.applyPendingRestore(root: phone.url, safetyCopyDirectory: documents))
         let copies = try archives(in: documents)
         #expect(copies.count == 2, "the stage-time copy and the launch-time copy of what the phone held: \(copies.map(\.lastPathComponent))")
         let late = try copies.map { try Backup.inspect($0) }.max { $0.sessions < $1.sessions }
-        #expect(late?.sessions == 2, "the recording made after Replace is in the launch-time copy")
+        #expect(late?.sessions == 2 && late?.audioFiles == 2, "the recording made after Replace is in the launch-time copy")
         let restored = ExtractionStore(try AppDatabase.open(at: phone.url.appending(path: "Lifeline/lifeline.sqlite")))
         #expect(try restored.sessions.listSessions().count == 2 && (try restored.memories.allMemories()).count == 2)
         #expect(!FileManager.default.fileExists(atPath: phone.url.appending(path: "Lifeline-replaced").path), "the replaced archive is zipped into Documents, then gone")
@@ -290,6 +321,144 @@ private func stagedRestore() throws -> (target: Root, documents: URL) {
         #expect(names.count == 8 && !names.contains { $0.hasSuffix(".partial") }, "no partial file or empty placeholder is left: \(names)")
     }
 
+    @Test func aBrokenDatabaseCannotOverwriteAnExportOrProduceASafetyCopy() throws {
+        let phone = try Root(sessions: 1, memories: 1)
+        let archive = phone.url.appending(path: "complete.lifeline")
+        try Backup.export(root: phone.url, appVersion: "1.0", to: archive, database: phone.db)
+        let original = try Data(contentsOf: archive)
+        let audio = try phone.audioBytes()
+        let documents = try docs()
+        try breakPhotoReference(in: AudioLocation.rootDirectory(under: phone.url))
+
+        #expect(throws: BackupValidation.Failure.invalidDatabase) {
+            try Backup.export(root: phone.url, appVersion: "1.0", to: archive, database: phone.db)
+        }
+        #expect(try Data(contentsOf: archive) == original)
+        #expect(throws: BackupValidation.Failure.invalidDatabase) {
+            try Backup.stage(archive, root: phone.url, appVersion: "1.0", database: phone.db, safetyCopyDirectory: documents)
+        }
+        let fm = FileManager.default
+        #expect(try fm.contentsOfDirectory(atPath: documents.path).isEmpty)
+        #expect(!fm.fileExists(atPath: phone.url.appending(path: Backup.markerName).path))
+        #expect(!fm.fileExists(atPath: phone.url.appending(path: Backup.stagingName).path))
+        #expect(try phone.audioBytes() == audio)
+    }
+
+    @Test func anEarlierStageWithABrokenDatabaseDoesNotDisplaceTheCurrentLibrary() throws {
+        let (phone, documents) = try stagedRestore()
+        let before = try archives(in: documents)
+        let audio = try phone.audioBytes()
+        try breakPhotoReference(in: phone.url.appending(path: Backup.stagingName))
+        #expect(try !Backup.applyPendingRestore(root: phone.url, safetyCopyDirectory: documents))
+        #expect(try phone.audioBytes() == audio)
+        #expect(try archives(in: documents) == before)
+        #expect(!FileManager.default.fileExists(atPath: phone.url.appending(path: Backup.markerName).path))
+    }
+
+    @Test func aMissingStagedPhotoLeavesTheCurrentLibraryInPlace() throws {
+        let (phone, documents) = try stagedRestore()
+        let before = try archives(in: documents)
+        let audio = try phone.audioBytes()
+        let fm = FileManager.default
+        let staging = phone.url.appending(path: Backup.stagingName)
+        let folder = staging.appending(path: Backup.photosDirectory)
+        let photo = try #require(try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first { $0.pathExtension == "jpg" })
+        try fm.removeItem(at: photo)
+
+        #expect(try !Backup.applyPendingRestore(root: phone.url, safetyCopyDirectory: documents))
+        #expect(try phone.audioBytes() == audio)
+        #expect(try archives(in: documents) == before)
+        #expect(!fm.fileExists(atPath: phone.url.appending(path: Backup.markerName).path))
+        #expect(!fm.fileExists(atPath: staging.path))
+    }
+
+    @Test func unreadableStagedAudioWithTheExpectedSizePreventsTheSwap() throws {
+        let (phone, documents) = try stagedRestore()
+        let original = try phone.audioBytes()
+        let folder = phone.url.appending(path: Backup.stagingName).appending(path: Backup.audioDirectory)
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        let recording = try #require(files.first { $0.pathExtension == "m4a" })
+        let bytes = try Data(contentsOf: recording).count
+        try Data(count: bytes).write(to: recording)
+
+        #expect(try !Backup.applyPendingRestore(root: phone.url, safetyCopyDirectory: documents))
+        #expect(try phone.audioBytes() == original)
+    }
+
+    @Test func aBrokenReplacedDatabaseKeepsItsOriginalFilesAcrossLaunches() throws {
+        let (phone, documents) = try stagedRestore()
+        let before = try archives(in: documents)
+        let (name, audio) = try #require(try phone.audioBytes().first)
+        // A change after staging makes the launch-time safety copy impossible.
+        try breakPhotoReference(in: AudioLocation.rootDirectory(under: phone.url))
+        #expect(try Backup.applyPendingRestore(root: phone.url, safetyCopyDirectory: documents))
+        #expect(try !Backup.applyPendingRestore(root: phone.url, safetyCopyDirectory: documents))
+        let aside = phone.url.appending(path: Backup.replacedName)
+        #expect(FileManager.default.fileExists(atPath: aside.appending(path: Backup.databaseName).path))
+        #expect(try Data(contentsOf: aside.appending(path: "audio/\(name)")) == audio)
+        #expect(try archives(in: documents) == before)
+    }
+
+    @Test func anIncompleteCurrentArchiveStopsRestoreBeforeTheSafetyCopyOrMarker() throws {
+        let phone = try Root(sessions: 1, memories: 1, photos: 1)
+        let archive = phone.url.appending(path: "complete.lifeline")
+        try Backup.export(root: phone.url, appVersion: "1.0", to: archive, database: phone.db)
+        let documents = try docs()
+        let fm = FileManager.default
+        let audio = try phone.audioBytes()
+        let name = try #require(phone.photoFileNames().first)
+        try fm.removeItem(at: PhotoLocation.path(under: phone.url).appending(path: name))
+
+        let failure = Backup.IncompleteMedia(unreadableAudio: 0, unreadablePhotos: 1, source: .currentArchive)
+        #expect(throws: failure) {
+            try Backup.stage(archive, root: phone.url, appVersion: "1.0", database: phone.db, safetyCopyDirectory: documents)
+        }
+        #expect(failure.localizedDescription.contains("1 photo in your current archive"))
+        #expect(try fm.contentsOfDirectory(atPath: documents.path).isEmpty)
+        #expect(!fm.fileExists(atPath: phone.url.appending(path: Backup.markerName).path))
+        #expect(!fm.fileExists(atPath: phone.url.appending(path: Backup.stagingName).path))
+        #expect(try !Backup.applyPendingRestore(root: phone.url, safetyCopyDirectory: documents))
+        #expect(try phone.audioBytes() == audio)
+    }
+
+    @Test func anIncompleteReplacedArchiveWaitsWithoutWritingRescueCopiesOnEveryLaunch() throws {
+        let (phone, documents) = try stagedRestore()
+        let fm = FileManager.default
+        let before = try fm.contentsOfDirectory(atPath: documents.path)
+        let (name, bytes) = try #require(try phone.audioBytes().first)
+        let damaged = Data("interrupted recording".utf8)
+        try damaged.write(to: AudioLocation.directory(under: phone.url).appending(path: name))
+
+        #expect(try Backup.applyPendingRestore(root: phone.url, safetyCopyDirectory: documents))
+        #expect(try !Backup.applyPendingRestore(root: phone.url, safetyCopyDirectory: documents))
+        let aside = phone.url.appending(path: Backup.replacedName)
+        let audio = aside.appending(path: "audio/\(name)")
+        #expect(try Data(contentsOf: audio) == damaged)
+        #expect(fm.fileExists(atPath: aside.appending(path: Backup.databaseName).path))
+        #expect(try fm.contentsOfDirectory(atPath: documents.path) == before)
+
+        // Once a complete copy is possible, the next launch saves it and frees the folder.
+        try bytes.write(to: audio)
+        #expect(try !Backup.applyPendingRestore(root: phone.url, safetyCopyDirectory: documents))
+        let saved = try #require(try archives(in: documents).first { $0.lastPathComponent.hasPrefix("Lifeline-replaced-") })
+        #expect(try Backup.entryNames(of: saved).contains("audio/\(name)"))
+        #expect(try Backup.inspect(saved).unreadableAudio == nil)
+        #expect(!fm.fileExists(atPath: aside.path))
+    }
+
+    @Test func aMissingReplacedDatabaseDoesNotEraseTheRemainingMedia() throws {
+        let phone = try Root(sessions: 0, memories: 0)
+        let documents = try docs()
+        let folder = phone.url.appending(path: "\(Backup.replacedName)/audio")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let audio = folder.appending(path: "a.m4a")
+        try BackupTone.write(to: audio)
+        let original = try Data(contentsOf: audio)
+        #expect(try !Backup.applyPendingRestore(root: phone.url, safetyCopyDirectory: documents))
+        #expect(try Data(contentsOf: audio) == original)
+        #expect(try archives(in: documents).isEmpty)
+    }
+
     @Test func aFailedStageReleasesTheNameItReserved() throws {
         let phone = try Root(sessions: 1, memories: 1)
         let archive = phone.url.appending(path: "self.lifeline")
@@ -324,6 +493,7 @@ private func stagedRestore() throws -> (target: Root, documents: URL) {
 
     @Test func exportThroughASecondConnectionIsConsistentWhileTheAppWrites() async throws {
         let source = try Root(sessions: 1, memories: 1)
+        try BackupTone.write(to: AudioLocation.directory(under: source.url).appending(path: "a.m4a"))
         let started = LogCollector(), stop = LogCollector()
         let writer = Task.detached { [sessions = source.store.sessions] in
             var n = 0
@@ -614,6 +784,7 @@ private func stagedRestore() throws -> (target: Root, documents: URL) {
         var config = Configuration(); config.foreignKeysEnabled = true
         let queue = try DatabaseQueue(path: oldRoot.appending(path: "Lifeline/lifeline.sqlite").path, configuration: config)
         try Migrations.migrator.migrate(queue, upTo: "v12")
+        try BackupTone.write(to: AudioLocation.directory(under: oldRoot).appending(path: "a.m4a"))
         try queue.write { try $0.execute(sql: "insert into session (id, started_at, ended_at, audio_path, stage_log, landing_choice_made) values ('s1', '2026-10-01', '2026-10-01', 'a.m4a', '[]', 1)") }
         let written = try Backup.export(root: oldRoot, appVersion: "0.9", to: oldRoot.appending(path: "old.lifeline"))
         // As a v12 build wrote it: no photo fields.
@@ -661,15 +832,36 @@ private func stagedRestore() throws -> (target: Root, documents: URL) {
         #expect(try PhotoStoryReader(store: restored).card(for: session)?.photo.id == photo.id, "the session's page shows the card")
     }
 
-    @Test func aStoryOnlyPhotoWhoseFileIsMissingKeepsItsRowThroughARestore() throws {
+    @Test func missingStoryPhotoPermitsRescueExportButCannotReplaceTheCurrentLibrary() throws {
         let source = try Root(sessions: 1, memories: 1)
         let (photo, session) = try source.storyPhoto(rgb: 0x506070)
         try FileManager.default.removeItem(at: PhotoLocation.path(under: source.url).appending(path: photo.fileName))
-        let (target, restored) = try exportAndRestore(source)
-        #expect(try restored.photos.subjectPhoto(of: session)?.id == photo.id, "the row and the pointer travel without the file")
-        // Decision 10 (S4): the sweep never removes a row because its file is missing; a later pick of the same photo repairs it.
-        #expect(try PhotoLibrary.sweep(root: target, photos: restored.photos) == .init(rows: 0, files: 0))
-        #expect(try restored.photos.photo(id: photo.id) != nil)
+        // A later pick can repair the source. The sweep must keep its row and pointer.
+        #expect(try PhotoLibrary.sweep(root: source.url, photos: source.store.photos) == .init(rows: 0, files: 0))
+        #expect(try source.store.photos.subjectPhoto(of: session)?.id == photo.id)
+        let archive = source.url.appending(path: "rescue.lifeline")
+        let rescue = try Backup.export(root: source.url, appVersion: "1.0", to: archive, database: source.db)
+        #expect(try Backup.inspect(archive) == rescue)
+        #expect(rescue.photoFiles == 0 && rescue.audioFiles == 1 && rescue.sessions == 1)
+        #expect(rescue.unreadableAudio == 0 && rescue.unreadablePhotos == 1)
+
+        let target = try Root(sessions: 2, memories: 2, photos: 1)
+        let sessions = try target.store.sessions.listSessions()
+        let memories = try target.store.memories.allMemories()
+        let audio = try target.audioBytes()
+        let photos = try target.photoData()
+        let documents = try docs()
+        #expect(throws: Backup.IncompleteMedia(unreadableAudio: 0, unreadablePhotos: 1)) {
+            try Backup.stage(archive, root: target.url, appVersion: "1.0", database: target.db, safetyCopyDirectory: documents)
+        }
+        #expect(!FileManager.default.fileExists(atPath: target.url.appending(path: Backup.stagingName).path))
+        #expect(!FileManager.default.fileExists(atPath: target.url.appending(path: Backup.markerName).path))
+        #expect(try archives(in: documents).isEmpty)
+        #expect(try !Backup.applyPendingRestore(root: target.url, safetyCopyDirectory: documents))
+        #expect(try target.store.sessions.listSessions() == sessions)
+        #expect(try target.store.memories.allMemories() == memories)
+        #expect(try target.audioBytes() == audio)
+        #expect(try target.photoData() == photos)
     }
 
     @Test func aV13ArchiveRestoresAndMigrates() throws {
@@ -679,6 +871,7 @@ private func stagedRestore() throws -> (target: Root, documents: URL) {
         var config = Configuration(); config.foreignKeysEnabled = true
         let queue = try DatabaseQueue(path: oldRoot.appending(path: "Lifeline/lifeline.sqlite").path, configuration: config)
         try Migrations.migrator.migrate(queue, upTo: "v13")
+        try BackupTone.write(to: AudioLocation.directory(under: oldRoot).appending(path: "a.m4a"))
         try queue.write { db in
             try db.execute(sql: "insert into session (id, started_at, ended_at, audio_path, stage_log, landing_choice_made) values ('s1', '2026-10-01', '2026-10-01', 'a.m4a', '[]', 1)")
             try db.execute(sql: "insert into entity (id, type, title, created_at) values ('e1', 'person', 'Maya', '2026-10-01')")

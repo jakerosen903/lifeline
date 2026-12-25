@@ -14,6 +14,9 @@ public struct BackupManifest: Codable, Sendable, Equatable {
     /// Nil in a copy an older build wrote (before photos); 0 when there were none.
     public var photoFiles: Int?
     public var photoBytes: Int64?
+    /// Present on rescue copies. Always probe the actual files again before a restore.
+    public var unreadableAudio: Int?
+    public var unreadablePhotos: Int?
 
     public init(appVersion: String, schemaVersion: String, createdAt: Date, sessions: Int, memories: Int, audioFiles: Int, audioBytes: Int64,
                 photoFiles: Int? = nil, photoBytes: Int64? = nil) {
@@ -28,6 +31,30 @@ public struct BackupManifest: Codable, Sendable, Equatable {
 /// never in it. A restore is staged, a safety copy of the phone's current archive is written
 /// first, and the swap happens at the next launch before the database opens.
 public enum Backup {
+    public struct IncompleteMedia: LocalizedError, Equatable {
+        public enum Source: Sendable { case selectedCopy, currentArchive }
+        public let unreadableAudio: Int
+        public let unreadablePhotos: Int
+        public let source: Source
+
+        init(unreadableAudio: Int, unreadablePhotos: Int, source: Source = .selectedCopy) {
+            self.unreadableAudio = unreadableAudio
+            self.unreadablePhotos = unreadablePhotos
+            self.source = source
+        }
+
+        public var errorDescription: String? {
+            var items: [String] = []
+            if unreadableAudio > 0 { items.append(unreadableAudio == 1 ? "1 recording" : "\(unreadableAudio) recordings") }
+            if unreadablePhotos > 0 { items.append(unreadablePhotos == 1 ? "1 photo" : "\(unreadablePhotos) photos") }
+            let verb = unreadableAudio + unreadablePhotos == 1 ? "is" : "are"
+            if source == .currentArchive {
+                return "\(items.joined(separator: " and ")) in your current archive \(verb) missing or unreadable. Lifeline couldn’t make a complete safety copy. Nothing was replaced."
+            }
+            return "\(items.joined(separator: " and ")) \(verb) missing or unreadable. Your current archive is unchanged."
+        }
+    }
+
     public enum Error: Swift.Error, Equatable {
         case newerSchema(String)
         case notAnArchive
@@ -77,13 +104,19 @@ public enum Backup {
     @discardableResult
     public static func export(root: URL, appVersion: String, to destination: URL, database: AppDatabase? = nil,
                               progress: @Sendable (String) -> Void = { _ in }) throws -> BackupManifest {
-        try export(appDirectory: AudioLocation.rootDirectory(under: root), appVersion: appVersion, to: destination, database: database, progress: progress)
+        try export(appDirectory: AudioLocation.rootDirectory(under: root), appVersion: appVersion,
+                   to: .file(destination), database: database, progress: progress).manifest
+    }
+
+    private enum ExportDestination {
+        case file(URL)
+        case safetyCopy(in: URL, stem: String)
     }
 
     /// The archive is written beside `destination` under a temporary name and moved into place
     /// when complete, so a half-written file never looks like a copy.
-    static func export(appDirectory appDir: URL, appVersion: String, to destination: URL, database: AppDatabase?,
-                       progress: @Sendable (String) -> Void) throws -> BackupManifest {
+    private static func export(appDirectory appDir: URL, appVersion: String, to output: ExportDestination,
+                               database: AppDatabase?, progress: @Sendable (String) -> Void = { _ in }) throws -> (file: URL, manifest: BackupManifest) {
         ArchiveAccess.lock.lock()
         defer { ArchiveAccess.lock.unlock() }
         let fm = FileManager.default
@@ -95,25 +128,44 @@ public enum Backup {
         let dbCopy = work.appending(path: databaseName)
         let (sessions, memories) = try copyDatabase(from: appDir.appending(path: databaseName), to: dbCopy, database: database)
 
-        var audioFiles = 0
+        progress("Checking recordings and photos…")
+        let inventory = try BackupValidation.inspect(database: dbCopy, media: appDir)
+        let audio = inventory.audio
+        let audioFiles = audio.count
         var audioBytes: Int64 = 0
         let audioDir = appDir.appending(path: audioDirectory)
-        let audio = ((try? fm.contentsOfDirectory(atPath: audioDir.path)) ?? []).filter { $0.hasSuffix(".m4a") }.sorted()
         for name in audio {
-            audioFiles += 1
-            audioBytes += Int64((try? fm.attributesOfItem(atPath: audioDir.appending(path: name).path)[.size] as? Int) ?? 0)
+            audioBytes += Int64(try audioDir.appending(path: name).resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
         }
         var photoBytes: Int64 = 0
         let photosDir = appDir.appending(path: photosDirectory)
-        let photos = ((try? fm.contentsOfDirectory(atPath: photosDir.path)) ?? []).filter { $0.hasSuffix(".jpg") }.sorted()
+        let photos = inventory.photos
         for name in photos {
-            photoBytes += Int64((try? fm.attributesOfItem(atPath: photosDir.appending(path: name).path)[.size] as? Int) ?? 0)
+            photoBytes += Int64(try photosDir.appending(path: name).resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
         }
         // Whole seconds: the manifest round-trips through ISO 8601 and must compare equal after.
         let created = Date(timeIntervalSince1970: Date.now.timeIntervalSince1970.rounded(.down))
-        let manifest = BackupManifest(appVersion: appVersion, schemaVersion: try schemaVersion(of: dbCopy), createdAt: created,
+        var manifest = BackupManifest(appVersion: appVersion, schemaVersion: try schemaVersion(of: dbCopy), createdAt: created,
                                       sessions: sessions, memories: memories, audioFiles: audioFiles, audioBytes: audioBytes,
                                       photoFiles: photos.count, photoBytes: photoBytes)
+        let destination: URL
+        switch output {
+        case .file(let url):
+            destination = url
+            if !inventory.isComplete {
+                manifest.unreadableAudio = inventory.unreadableAudio
+                manifest.unreadablePhotos = inventory.unreadablePhotos
+            }
+        case .safetyCopy(let directory, let stem):
+            // A rescue copy cannot restore the library. Reject it before reserving
+            // a name so retries at launch never accumulate unusable copies.
+            guard inventory.isComplete else {
+                throw IncompleteMedia(unreadableAudio: inventory.unreadableAudio, unreadablePhotos: inventory.unreadablePhotos,
+                                      source: .currentArchive)
+            }
+            destination = try reserveFreeName(in: directory, stem: stem)
+        }
+        defer { if case .safetyCopy = output { releaseIfEmpty(destination) } }
 
         progress(audioFiles == 1 ? "Packing 1 recording…" : "Packing \(audioFiles) recordings…")
         try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -143,7 +195,7 @@ public enum Backup {
         }
         // The audio directory stays out of the phone's cloud backup on purpose; so does every copy of it.
         try AudioLocation.applyBackupExclusion(to: destination)
-        return manifest
+        return (destination, manifest)
     }
 
     /// Takes a name in `directory` that is not taken: `<stem>.lifeline`, then `<stem>-2.lifeline`, …
@@ -171,7 +223,8 @@ public enum Backup {
 
     /// The manifest, without unpacking anything else.
     public static func inspect(_ archive: URL) throws -> BackupManifest {
-        guard let zip = try? Archive(url: archive, accessMode: .read), let entry = zip[manifestName] else { throw Error.notAnArchive }
+        guard let zip = try? Archive(url: archive, accessMode: .read), let entry = zip[manifestName],
+              entry.type == .file, entry.uncompressedSize <= 64 * 1024 else { throw Error.notAnArchive }
         var data = Data()
         _ = try zip.extract(entry) { data.append($0) }
         do { return try JSONDecoder.manifest.decode(BackupManifest.self, from: data) } catch { throw Error.notAnArchive }
@@ -200,10 +253,9 @@ public enum Backup {
         try? fm.removeItem(at: marker)
         try? fm.removeItem(at: staging)
         let safety: URL
-        var reserved: URL?
         do {
             try fm.createDirectory(at: staging, withIntermediateDirectories: true)
-            try fm.unzipItem(at: archive, to: staging)
+            try unpack(archive, into: staging)
             // Never import another device's export receipt, even from a hand-edited archive.
             let receipt = staging.appending(path: BackupExport.receiptName)
             if fm.fileExists(atPath: receipt.path) { try fm.removeItem(at: receipt) }
@@ -216,24 +268,50 @@ public enum Backup {
                 try fm.createDirectory(at: folder, withIntermediateDirectories: true)
                 try AudioLocation.applyBackupExclusion(to: folder)
             }
-            guard fm.fileExists(atPath: staging.appending(path: databaseName).path) else { throw Error.incomplete }
-            // The copy must open before the phone's archive is touched.
-            _ = try DatabaseQueue(path: staging.appending(path: databaseName).path).read { try String.fetchOne($0, sql: "pragma schema_version") }
+            try validateStagedArchive(staging, manifest: manifest)
             try? fm.removeItem(at: staging.appending(path: manifestName))
 
             // Dated to the second and never overwritten: a second restore the same day keeps the first copy.
-            safety = try reserveFreeName(in: safetyCopyDirectory, stem: "Lifeline-before-restore-\(stamp(.now))")
-            reserved = safety
-            try export(root: root, appVersion: appVersion, to: safety, database: database)
+            let output = ExportDestination.safetyCopy(in: safetyCopyDirectory, stem: "Lifeline-before-restore-\(stamp(.now))")
+            safety = try export(appDirectory: AudioLocation.rootDirectory(under: root), appVersion: appVersion,
+                                to: output, database: database).file
         } catch {
             try? fm.removeItem(at: staging)
-            if let reserved { releaseIfEmpty(reserved) }
             throw error
         }
 
         // The marker is written last: it exists only when the stage is complete and checked.
         try JSONEncoder.manifest.encode(manifest).write(to: marker, options: .atomic)
         return PendingRestore(manifest: manifest, safetyCopy: safety)
+    }
+
+    private static func validateStagedArchive(_ staging: URL, manifest: BackupManifest) throws {
+        let database = staging.appending(path: databaseName)
+        guard FileManager.default.fileExists(atPath: database.path) else { throw Error.incomplete }
+        let inventory = try BackupValidation.inspect(database: database, media: staging, manifest: manifest)
+        guard inventory.isComplete else {
+            throw IncompleteMedia(unreadableAudio: inventory.unreadableAudio, unreadablePhotos: inventory.unreadablePhotos)
+        }
+    }
+
+    /// Restore only files in Lifeline's archive layout. Validate and extract the same entries.
+    /// Never follow a link, import a sidecar database, or let one entry overwrite another.
+    private static func unpack(_ file: URL, into staging: URL) throws {
+        let zip = try Archive(url: file, accessMode: .read)
+        let top = [databaseName, manifestName, pausesName, BackupExport.receiptName]
+        var names = Set<String>()
+        for entry in zip {
+            let path = entry.path
+            if entry.type == .directory, path == "\(audioDirectory)/" || path == "\(photosDirectory)/" { continue }
+            let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+            let media = parts.count == 2 && (parts[0] == audioDirectory || parts[0] == photosDirectory)
+                && !parts[1].isEmpty && !parts[1].hasPrefix(".")
+            guard entry.type == .file, top.contains(path) || media,
+                  !path.contains("\\"), !path.utf8.contains(0), names.insert(path.lowercased()).inserted
+            else { throw Error.notAnArchive }
+            let checksum = try zip.extract(entry, to: staging.appending(path: path))
+            guard checksum == entry.checksum else { throw Error.incomplete }
+        }
     }
 
     /// At launch, before the database opens: swaps the staged copy in, once. Whatever the phone
@@ -248,16 +326,23 @@ public enum Backup {
         let staging = root.appending(path: stagingName, directoryHint: .isDirectory)
         let current = AudioLocation.rootDirectory(under: root)
         let replaced = root.appending(path: replacedName, directoryHint: .isDirectory)
-        let stageReady = fm.fileExists(atPath: staging.appending(path: databaseName).path)
         guard fm.fileExists(atPath: marker.path) else {
             // No restore pending: a leftover stage is noise; a leftover moved-aside archive is data.
             try? fm.removeItem(at: staging)
             preserveAll(under: root, safetyCopyDirectory: safetyCopyDirectory)
             return false
         }
-        guard stageReady else {
-            try? fm.removeItem(at: staging)
+        do {
+            // An older build may have staged this copy without checking media.
+            // Even a checked file can go missing between staging and launch.
+            let manifest = try JSONDecoder.manifest.decode(BackupManifest.self, from: Data(contentsOf: marker))
+            try validateStagedArchive(staging, manifest: manifest)
+        } catch {
+            // If a crash already moved the original aside, avoid opening an
+            // empty library or removing the only surviving copy.
+            guard fm.fileExists(atPath: current.appending(path: databaseName).path) else { throw error }
             try? fm.removeItem(at: marker)
+            try? fm.removeItem(at: staging)
             preserveAll(under: root, safetyCopyDirectory: safetyCopyDirectory)
             return false
         }
@@ -297,15 +382,13 @@ public enum Backup {
     /// again, so a restore cannot lock the person out of the app.
     private static func preserve(_ directory: URL, safetyCopyDirectory: URL) {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: directory.appending(path: databaseName).path) else { try? fm.removeItem(at: directory); return }
-        var reserved: URL?
+        // A missing database is no proof that the folder contains no recordings.
+        guard fm.fileExists(atPath: directory.appending(path: databaseName).path) else { return }
         do {
-            let destination = try reserveFreeName(in: safetyCopyDirectory, stem: "Lifeline-replaced-\(stamp(.now))")
-            reserved = destination
-            try export(appDirectory: directory, appVersion: "replaced", to: destination, database: nil, progress: { _ in })
+            let output = ExportDestination.safetyCopy(in: safetyCopyDirectory, stem: "Lifeline-replaced-\(stamp(.now))")
+            _ = try export(appDirectory: directory, appVersion: "replaced", to: output, database: nil)
             try fm.removeItem(at: directory)
         } catch {
-            if let reserved { releaseIfEmpty(reserved) }
             print("[backup] could not save the replaced archive yet: \(error)")
         }
     }
