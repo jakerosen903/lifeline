@@ -74,38 +74,32 @@ enum BackupValidation {
         // transient sidecars while keeping SQL writes to this connection off.
         configuration.prepareDatabase { db in try db.execute(sql: "PRAGMA query_only = ON") }
         let source = try DatabaseQueue(path: url.path, configuration: configuration)
+        // A safety copy may become the only copy. Require the same database
+        // checks before writing it as we will require when restoring it.
+        let version = try source.read { db in
+            try checkIntegrity(db)
+            let versions = Migrations.versions
+            let applied = try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations")
+            guard !applied.isEmpty, applied.count <= versions.count,
+                  Set(applied) == Set(versions.prefix(applied.count)) else { throw Failure.invalidDatabase }
+            return versions[applied.count - 1]
+        }
+        if let manifest, manifest.schemaVersion != version { throw Failure.wrongCounts }
         let snapshot: DatabaseQueue
-        if let manifest {
-            try source.read { db in
-                try checkIntegrity(db)
-                let versions = Migrations.versions
-                let applied = try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations")
-                guard !applied.isEmpty, applied.count <= versions.count,
-                      Set(applied) == Set(versions.prefix(applied.count)) else { throw Failure.invalidDatabase }
-                guard versions[applied.count - 1] == manifest.schemaVersion else { throw Failure.wrongCounts }
-            }
-            if manifest.schemaVersion != Migrations.currentSchemaVersion {
-                // An empty SQLite path opens a private temporary database that
-                // disappears on close. Keep the staged version intact for launch.
-                snapshot = try DatabaseQueue(path: "")
-                try source.backup(to: snapshot)
-                try Migrations.migrator.migrate(snapshot)
-                try snapshot.read { try checkIntegrity($0) }
-            } else {
-                snapshot = source
-            }
+        if version != Migrations.currentSchemaVersion {
+            // Try the migration in a private temporary database. Preserve the
+            // original schema in the archive and the staged database.
+            snapshot = try DatabaseQueue(path: "")
+            try source.backup(to: snapshot)
+            try Migrations.migrator.migrate(snapshot)
+            try snapshot.read { try checkIntegrity($0) }
         } else {
             snapshot = source
         }
         return try snapshot.read { db in
-            let verified = try db.columns(in: "session").contains { $0.name == "verified_duration_ms" }
-            let hasPhotos = try db.tableExists("photo")
+            guard try Int.fetchOne(db, sql: "SELECT 1 FROM recording_cleanup LIMIT 1") == nil
+            else { throw Failure.invalidDatabase }
             if let manifest {
-                // The migrated database must support the launch checks and have
-                // no pending deletion requests to replay against the new files.
-                guard verified, hasPhotos,
-                      try Int.fetchOne(db, sql: "SELECT 1 FROM recording_cleanup LIMIT 1") == nil
-                else { throw Failure.invalidDatabase }
                 guard try Int.fetchOne(db, sql: "SELECT count(*) FROM session") == manifest.sessions,
                       try Int.fetchOne(db, sql: "SELECT count(*) FROM memory WHERE created_from_candidate_id IS NOT NULL") == manifest.memories
                 else { throw Failure.wrongCounts }
@@ -113,10 +107,10 @@ enum BackupValidation {
             // Text imports have an empty path. Shared recordings need just one
             // archive entry, long enough for every session using it.
             let recordings = try Recording.fetchAll(db, sql: """
-                SELECT audio_path AS name, \(verified ? "coalesce(max(verified_duration_ms), 0)" : "0") AS duration
+                SELECT audio_path AS name, coalesce(max(verified_duration_ms), 0) AS duration
                 FROM session WHERE audio_path <> '' GROUP BY audio_path
                 """)
-            let photos = hasPhotos ? try String.fetchAll(db, sql: "SELECT file_name FROM photo") : []
+            let photos = try String.fetchAll(db, sql: "SELECT file_name FROM photo")
             var audio: [String: Int] = [:]
             for recording in recordings {
                 guard audio.updateValue(recording.duration, forKey: recording.name) == nil else { throw Failure.unsafeMedia }

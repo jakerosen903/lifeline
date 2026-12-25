@@ -134,8 +134,18 @@ import Testing
         try DatabaseQueue(path: copy.database.path, configuration: configuration).write { db in
             try db.execute(sql: "UPDATE session SET subject_photo_id = 'missing'")
         }
+        #expect(throws: BackupValidation.Failure.invalidDatabase) { try copy.inspect() }
         #expect(throws: BackupValidation.Failure.invalidDatabase) { try copy.inspect(copy.manifest) }
         try Data("invalid database".utf8).write(to: copy.database)
+        #expect(throws: BackupValidation.Failure.invalidDatabase) { try copy.inspect() }
+        #expect(throws: BackupValidation.Failure.invalidDatabase) { try copy.inspect(copy.manifest) }
+    }
+
+    @Test func aGapInMigrationHistoryStopsBothExportAndRestore() throws {
+        let copy = try Snapshot()
+        defer { copy.clean() }
+        try copy.execute("DELETE FROM grdb_migrations WHERE identifier = 'v7'")
+        #expect(throws: BackupValidation.Failure.invalidDatabase) { try copy.inspect() }
         #expect(throws: BackupValidation.Failure.invalidDatabase) { try copy.inspect(copy.manifest) }
     }
 
@@ -143,6 +153,7 @@ import Testing
         let copy = try Snapshot()
         defer { copy.clean() }
         try copy.execute("INSERT INTO recording_cleanup (kind, file_name) VALUES ('audio', 'a.m4a')")
+        #expect(throws: BackupValidation.Failure.invalidDatabase) { try copy.inspect() }
         #expect(throws: BackupValidation.Failure.invalidDatabase) { try copy.inspect(copy.manifest) }
     }
 
