@@ -1,6 +1,7 @@
 import Foundation
 import LifelineKit
 import UIKit
+import Synchronization
 
 /// The composition root. Everything the screens need, wired once at launch.
 /// The live beta has no AI services. Only the UI harness supplies scripted processing.
@@ -88,17 +89,14 @@ struct Dependencies {
         return (try? SortingStatus.current(store: extractionStore, reporter: reporter, hasKey: true)) ?? .empty
     }
 
-    /// Only a session started from a page needs that page’s open questions.
-    func opening(photo: PhotoID? = nil, subject: SessionSubject? = nil) -> Opening {
-        let bank = (try? PromptBank.load()) ?? []
-        let curiosity: [CuriosityItem]
-        if photo == nil, let subject, !subject.excludedFromAI {
-            curiosity = (try? extractionStore.curiosity.open()) ?? []
-        } else {
-            curiosity = []
+    /// If the bank or preferences are unavailable, leave the story open.
+    func storyDraft(topic: StoryTopic, showQuestion: Bool) -> StoryDraft {
+        do {
+            return try StoryDraft(topic: topic, bank: StoryQuestionBank.load(), lastUsed: promptLog.lastUsed(),
+                                  muted: promptLog.mutedIDs(), showQuestion: showQuestion)
+        } catch {
+            return StoryDraft(topic: topic, bank: [], lastUsed: [:], muted: [], showQuestion: false)
         }
-        let used = (try? promptLog.lastUsed()) ?? [:]
-        return OpeningChooser.choose(photo: photo, subject: subject, curiosity: curiosity, bank: bank, lastUsed: used)
     }
 
     func audioURL(for id: SessionID) throws -> URL {
@@ -306,6 +304,7 @@ struct Dependencies {
                     else { try? data.write(to: url) }
                 }
             }))
+        let failFirstActivation = Mutex(args.contains("-uiTesting-failFirstActivation"))
         var deps = Dependencies(
             sessions: SessionRepository(db),
             profile: ProfileRepository(db),
@@ -322,7 +321,13 @@ struct Dependencies {
                 if args.contains("-uiTesting-twoRobyns") { return ScriptedVoiceSession(script: ScriptedVoiceSession.twoRobynsScript, intervalMs: 800) }
                 return ScriptedVoiceSession(intervalMs: args.contains("-uiTesting-slow") ? 2_500 : 800)
             },
-            activateAudio: {},
+            activateAudio: {
+                let shouldFail = failFirstActivation.withLock { pending in
+                    defer { pending = false }
+                    return pending
+                }
+                if shouldFail { throw CocoaError(.fileWriteUnknown) }
+            },
             activatePlayback: {},
             deactivateAudio: {},
             // `-uiTesting-denyMicrophone`: the person said no. `-uiTesting-slowMicrophone`: the answer takes five seconds,

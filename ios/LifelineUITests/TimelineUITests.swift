@@ -148,23 +148,83 @@ final class TimelineUITests: XCTestCase {
     @MainActor
     func testSecondSessionOpensWithADifferentPrompt() {
         let app = launchToTimeline()
-        app.startSession()
+        app.previewQuestion()
+        let preview = app.staticTexts["question.preview"]
+        XCTAssertEqual(preview.label, "When dinner was over, who stayed at the table?")
+        app.buttons["question.another"].tap()
+        XCTAssertEqual(preview.label, "Where did you go when you had an hour to kill?")
+        app.recordPreview()
         let prompt = app.staticTexts["session.prompt"]
-        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
-        XCTAssertEqual(prompt.label, "Tell me about the house you grew up in.")
-        XCTAssertTrue(app.staticTexts["session.segment"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertEqual(prompt.label, "Where did you go when you had an hour to kill?")
+        XCTAssertTrue(app.buttons["question.another"].waitForExistence(timeout: 5))
+        app.buttons["question.another"].tap()
+        XCTAssertEqual(prompt.label, "When did you get the giggles at the worst possible time?")
         app.finishSession()
-        XCTAssertTrue(app.buttons["home.start"].waitForExistence(timeout: 10))
 
-        app.startSession(review: false)
-        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
-        XCTAssertNotEqual(prompt.label, "Tell me about the house you grew up in.", "the second session opens with a fresh question")
-        let alternate = app.buttons["session.alternate"].firstMatch
-        XCTAssertTrue(alternate.waitForExistence(timeout: 3))
-        let alternateText = alternate.label
-        alternate.tap()
-        XCTAssertEqual(prompt.label, alternateText, "tapping an alternate swaps it in")
+        app.previewQuestion()
+        XCTAssertEqual(preview.label, "When dinner was over, who stayed at the table?", "a skipped preview is still fresh")
+        app.buttons["question.another"].tap()
+        XCTAssertEqual(preview.label, "When did you get the giggles at the worst possible time?", "only the recorded opening was logged")
+    }
+
+    @MainActor
+    func testMutedQuestionSurvivesCancellationUntilResetInSettings() {
+        let app = launchToTimeline()
+        app.previewQuestion()
+        let preview = app.staticTexts["question.preview"]
+        let first = preview.label
+        app.buttons["question.options"].tap()
+        let mute = app.buttons["question.mute"]
+        XCTAssertTrue(mute.waitForExistence(timeout: 5))
+        mute.tap()
+        XCTAssertTrue(preview.wait(for: \.label, toEqual: "Where did you go when you had an hour to kill?", timeout: 5))
+        app.buttons["question.cancel"].tap()
+        app.previewQuestion()
+        XCTAssertNotEqual(preview.label, first)
+        app.buttons["question.cancel"].tap()
+        XCTAssertTrue(app.waitHittable(app.buttons["home.start"], timeout: 5))
+        XCTAssertFalse(app.buttons["timeline.latestRecording"].exists)
+        app.openSettings()
+        let reset = app.buttons["settings.resetQuestions"]
+        XCTAssertTrue(app.reveal(reset))
+        reset.tap()
+        app.buttons["settings.done"].tap()
+        app.previewQuestion()
+        XCTAssertEqual(preview.label, first)
+    }
+
+    @MainActor
+    func testRetryKeepsTheQuestionSelectedBeforeAnAudioFailure() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiTesting", "-uiTesting-failFirstActivation"]
+        app.launch()
+        app.skipFirstOpen()
+        app.previewQuestion()
+        app.buttons["question.another"].tap()
+        let selected = app.staticTexts["question.preview"].label
+        app.buttons["question.record"].tap()
+        let retry = app.buttons["timeline.error"]
+        XCTAssertTrue(app.waitHittable(retry, timeout: 10))
+        XCTAssertFalse(app.buttons["session.finish"].exists)
+        retry.tap()
+        XCTAssertTrue(app.staticTexts["session.prompt"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["session.prompt"].label, selected)
+    }
+
+    @MainActor
+    func testOwnStoryClearsTheQuestionAndLeavesItFresh() {
+        let app = launchToTimeline()
+        app.previewQuestion()
+        let first = app.staticTexts["question.preview"].label
+        app.buttons["question.own"].tap()
+        XCTAssertEqual(app.staticTexts["question.preview"].label, "Start wherever you like.")
+        XCTAssertFalse(app.buttons["session.finish"].exists)
+        app.recordPreview()
+        XCTAssertEqual(app.staticTexts["session.prompt"].label, "Start wherever you like.")
+        XCTAssertTrue(app.buttons["session.finish"].wait(for: \.isEnabled, toEqual: true, timeout: 10))
         app.finishSession()
+        app.previewQuestion()
+        XCTAssertEqual(app.staticTexts["question.preview"].label, first)
     }
 
     @MainActor
@@ -225,7 +285,7 @@ final class TimelineUITests: XCTestCase {
         app.buttons["row.hide"].tap()
         XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5), "the filter is off, so the other moments show")
         XCTAssertGreaterThan(rows.count, 1, "the moments that are left")
-        XCTAssertFalse(app.staticTexts["Tap “Tell a story” and tell me about the house you grew up in."].exists, "not the first-story empty state")
+        XCTAssertFalse(app.staticTexts["Tap “Tell a story” to record something you remember."].exists, "not the first-story empty state")
         app.buttons["timeline.more"].tap()
         XCTAssertTrue(app.any("timeline.showHidden").waitForExistence(timeout: 5), "the menu is open")
         XCTAssertFalse(app.buttons["timeline.tagFilter"].exists, "no moment carries a tag now, so no tag menu shows")

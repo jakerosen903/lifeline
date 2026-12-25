@@ -51,7 +51,7 @@ final class ShellUITests: XCTestCase {
         shot.lifetime = .keepAlways
         add(shot)
         app.buttons["home.start"].tap()
-        XCTAssertTrue(app.staticTexts["Tell me about Maya."].waitForExistence(timeout: 5), "the session opens about the page")
+        XCTAssertTrue(app.staticTexts["When did Maya catch you off guard?"].waitForExistence(timeout: 5), "the session opens about the page")
     }
 
     @MainActor
@@ -92,14 +92,14 @@ final class ShellUITests: XCTestCase {
         openMaya(app)
         XCTAssertTrue(app.waitForLabel(app.buttons["home.start"], "Tell a story about Maya"), "the bar reads “Tell a story about Maya”, was “\(app.buttons["home.start"].label)”")
         app.buttons["home.start"].tap()
-        XCTAssertTrue(app.staticTexts["Tell me about Maya."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["When did Maya catch you off guard?"].waitForExistence(timeout: 5))
         app.openReview()
         XCTAssertTrue(app.staticTexts["session.segment"].firstMatch.waitForExistence(timeout: 15))
         app.buttons["session.finish"].tap()
         XCTAssertTrue(app.buttons["landing.tellAnother"].waitForExistence(timeout: 15))
         app.buttons["landing.tellAnother"].tap()
         XCTAssertTrue(app.buttons["session.finish"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Tell me about Maya."].waitForExistence(timeout: 5), "the second session is about Maya too")
+        XCTAssertTrue(app.staticTexts["What did an ordinary afternoon with Maya look like?"].waitForExistence(timeout: 5), "the second session is about Maya too")
     }
 
     @MainActor

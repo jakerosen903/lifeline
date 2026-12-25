@@ -22,6 +22,18 @@ extension XCUIApplication {
         if review { openReview() }
     }
 
+    func previewQuestion() {
+        let button = buttons["timeline.questionPreview"]
+        XCTAssertTrue(waitHittable(button, timeout: 10))
+        button.tap()
+        XCTAssertTrue(staticTexts["question.preview"].waitForExistence(timeout: 5))
+    }
+
+    func recordPreview() {
+        buttons["question.record"].tap()
+        XCTAssertTrue(buttons["session.finish"].waitForExistence(timeout: 10))
+    }
+
     /// Finish, then leave the landing with Done, even if transcription never started.
     func finishSession() {
         buttons["session.finish"].tap()

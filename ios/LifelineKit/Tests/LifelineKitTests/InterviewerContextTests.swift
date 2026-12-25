@@ -89,3 +89,13 @@ private func turn(_ text: String, at startMs: Int, session: SessionID) -> Interv
     #expect(withoutNewer.newestSegment == older.id, "an excluded segment is never named")
     #expect(!(try request.userMessage()).contains(newer.id.rawValue), "the id is not sent")
 }
+
+@Test func aLocalOpeningCannotReenterThroughSpokenTurns() {
+    let session = SessionID()
+    let local = InterviewerTurn(id: .init(), sessionID: session, kind: .opening, source: .fixed,
+                                text: "When did Maya catch you off guard?", startMs: 0, endMs: 400, interrupted: false)
+    let request = InterviewerContext.build(session: session, segments: [], excluded: [], opening: "", stage: .open,
+                                           turns: [local, turn("What happened next?", at: 900, session: session)])
+    #expect(request.opening.isEmpty)
+    #expect(request.recentTurns == ["What happened next?"])
+}

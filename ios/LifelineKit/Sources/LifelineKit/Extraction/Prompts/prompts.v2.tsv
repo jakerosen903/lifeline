@@ -1,0 +1,55 @@
+id	scope	move	text
+scene.table	scene	routine	When dinner was over, who stayed at the table?
+scene.street	scene	place	Where did you go when you had an hour to kill?
+scene.laugh	scene	play	When did you get the giggles at the worst possible time?
+scene.sound	scene	sound	What sound meant someone was home?
+scene.scramble	scene	play	What’s a plan that went sideways the minute you arrived?
+scene.smell	scene	smell	What smell takes you straight back to a particular room?
+scene.song	scene	sound	What song puts you right back in a car?
+scene.bag	scene	object	What did you carry everywhere for a while?
+scene.job	scene	routine	What was the first thing you did when you got to work?
+scene.windows	scene	place	What could you see from a window you knew by heart?
+scene.rule	scene	play	Which rule did everyone quietly ignore?
+scene.recent	scene	recent	What happened this week that you’ve already told someone about?
+scene.kept	scene	object	What have you kept long after it stopped working?
+scene.taste	scene	taste	What was worth getting up early to eat?
+scene.visitor	scene	place	Where would you take me first in your old neighborhood?
+scene.together	scene	routine	Who did you always end up sitting next to?
+scene.line	scene	sound	Whose voice can you still imitate?
+scene.home	scene	routine	What happened in the first five minutes after you got home?
+photo.frame	photo	edge	What was happening just outside the frame?
+photo.after	photo	after	What happened a minute later?
+photo.noise	photo	sound	What can you hear when you look at this?
+photo.why	photo	choice	What made you pick this one?
+photo.before	photo	before	What was going on just before this?
+photo.detail	photo	object	What’s a detail someone else might miss?
+photo.still	photo	place	Where would you walk if you stepped into this picture?
+photo.absent	photo	edge	What’s the part of this day you wish someone had photographed?
+photo.return	photo	routine	What else does this picture bring back?
+photo.first	photo	choice	Where does your eye go first?
+photo.taken	photo	before	How did this picture come to be?
+photo.someone	photo	voice	Whose voice comes to mind when you look at this?
+person.laugh	person	play	When did {name} catch you off guard?
+person.ordinary	person	routine	What did an ordinary afternoon with {name} look like?
+person.words	person	voice	What’s something you can hear {name} saying?
+person.small	person	object	What little thing reminds you of {name}?
+person.walk	person	place	Where do you picture {name} most clearly?
+person.start	person	before	What’s an early moment with {name} that you remember?
+place.walk	place	place	What’s the first part of {name} you’d want to show me?
+place.sound	place	sound	What did {name} sound like?
+place.day	place	routine	What everyday scene comes to mind when you think of {name}?
+place.first	place	before	What’s your earliest memory of {name}?
+thing.where	thing	place	Where did you usually keep {name}?
+thing.first	thing	before	How did {name} come into your life?
+thing.see	thing	routine	When do you picture yourself using {name}?
+thing.feel	thing	touch	What small detail do you remember about {name}?
+idea.came	idea	before	What was going on when that first occurred to you?
+idea.day	idea	after	When did that idea change something you did?
+nudge.next	nudge	after	What happened next?
+nudge.sound	nudge	sound	What do you remember hearing?
+nudge.line	nudge	voice	Do any of the words come back to you?
+nudge.place	nudge	place	Where are you in that moment?
+nudge.repeated	nudge	routine	Is there one time you can picture?
+nudge.unseen	nudge	edge	What was happening out of view?
+nudge.uncertain	nudge	choice	Which part comes back most clearly?
+nudge.before	nudge	before	What led up to that?

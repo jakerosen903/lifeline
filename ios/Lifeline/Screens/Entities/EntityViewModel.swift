@@ -85,7 +85,7 @@ final class EntityViewModel {
     var isPlaying: Bool { player.isPlaying }
     /// What a session started from this page is about.
     var subject: SessionSubject {
-        SessionSubject(entityID: entity.id, title: entity.title, isOwner: isOwner, excludedFromAI: entity.excludedFromAI,
+        SessionSubject(entityID: entity.id, type: entity.type, title: entity.title, isOwner: isOwner, excludedFromAI: entity.excludedFromAI,
                        modelTitle: entity.type == .person ? modelTitle : entity.title)
     }
 

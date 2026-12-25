@@ -149,6 +149,7 @@ private func stagedRestore() throws -> (target: Root, documents: URL) {
 @Suite(.serialized) struct BackupTests {
     @Test func exportRoundTripsEverything() throws {
         let source = try Root(sessions: 2, memories: 3)
+        try PromptLogRepository(source.db).mute(promptID: "v2.photo.frame")
         let noon = Calendar.current.date(from: DateComponents(year: 2026, month: 10, day: 24, hour: 12))!
         let archive = source.url.appending(path: Backup.defaultFileName(now: noon))
         #expect(archive.lastPathComponent == "Lifeline-2026-10-24.lifeline")
@@ -165,7 +166,9 @@ private func stagedRestore() throws -> (target: Root, documents: URL) {
         let pending = try Backup.stage(archive, root: target, appVersion: "1.0 (7)", safetyCopyDirectory: documents)
         #expect(pending.manifest == manifest && FileManager.default.fileExists(atPath: pending.safetyCopy.path))
         #expect(try Backup.applyPendingRestore(root: target, safetyCopyDirectory: documents))
-        let restored = ExtractionStore(try AppDatabase.open(at: target.appending(path: "Lifeline/lifeline.sqlite")))
+        let restoredDB = try AppDatabase.open(at: target.appending(path: "Lifeline/lifeline.sqlite"))
+        #expect(try PromptLogRepository(restoredDB).mutedIDs() == ["v2.photo.frame"])
+        let restored = ExtractionStore(restoredDB)
         #expect(try restored.sessions.listSessions().count == 2 && (try restored.memories.allMemories()).count == 3)
         let restoredDir = try AudioLocation.directory(under: target)
         #expect(try Set(restored.sessions.listSessions().map(\.audioPath)) == Set(bytes.keys))

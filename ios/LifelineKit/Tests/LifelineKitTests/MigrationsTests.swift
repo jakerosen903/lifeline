@@ -112,7 +112,7 @@ import GRDB
 }
 
 @Test func schemaVersionsOrderByMigrationPosition() {
-    #expect(Migrations.currentSchemaVersion == "v18")
+    #expect(Migrations.currentSchemaVersion == "v19")
     #expect(Migrations.isNewer("v9", than: "v8") && !Migrations.isNewer("v8", than: "v9") && Migrations.isNewer("v10", than: "v9"))
     #expect(Migrations.isNewer("v8", than: "v7") && !Migrations.isNewer("v7", than: "v8") && !Migrations.isNewer("v8", than: "v8"))
     #expect(Migrations.isNewer("v99", than: "v8"), "an unknown version is from the future")
@@ -121,7 +121,7 @@ import GRDB
 /// The photo story's `v14` (`session.subject_photo_id`), the contacts `v15` and the photo pages `v16` are all here, in that order.
 /// A phone that ran a photo build has `v14` recorded and takes `v15` and `v16`; a phone on `v13` takes all three.
 @Test func v14ThenV15AreBothRegistered() {
-    #expect(Array(Migrations.versions.suffix(5)) == ["v14", "v15", "v16", "v17", "v18"])
+    #expect(Array(Migrations.versions.suffix(6)) == ["v14", "v15", "v16", "v17", "v18", "v19"])
     #expect(!Migrations.isNewer("v14", than: Migrations.currentSchemaVersion), "a photo build's backup can be read")
 }
 
@@ -383,7 +383,7 @@ import GRDB
         #expect(try Int.fetchAll(db, sql: "select photo_pages_done from session") == [0], "every old story starts open")
         #expect(try db.tableExists("photo_page_declined"))
     }
-    #expect(Migrations.currentSchemaVersion == "v18")
+    #expect(Migrations.currentSchemaVersion == "v19")
 }
 
 /// A phone on `v13` (before the photo story) takes `v14`, `v15` and `v16` in one launch.
@@ -415,7 +415,25 @@ import GRDB
     #expect(try queue.read { try String?.fetchAll($0, sql: "select origin from photo_link") } == [nil, nil], "every old link has no origin")
     #expect(try queue.read { try Int.fetchAll($0, sql: "select photo_pages_done from session") } == [0], "every old story starts open")
     #expect(try queue.read { try $0.tableExists("photo_page_declined") })
-    #expect(try queue.read { try String.fetchAll($0, sql: "select identifier from grdb_migrations order by rowid") }.last == "v18")
+    #expect(try queue.read { try String.fetchAll($0, sql: "select identifier from grdb_migrations order by rowid") }.last == Migrations.currentSchemaVersion)
+}
+
+@Test func v19PreservesLegacyPromptHistoryAndStartsWithNoMutes() throws {
+    let queue = try DatabaseQueue()
+    try Migrations.migrator.migrate(queue, upTo: "v18")
+    try queue.write { db in
+        try db.execute(sql: """
+            insert into session (id, started_at, audio_path) values ('s1', '2026-10-01', 'a.m4a');
+            insert into prompt_log (prompt_id, session_id, used_at) values ('photo', 's1', '2026-10-01');
+            """)
+    }
+    let before = try queue.read { try Row.fetchAll($0, sql: "select * from prompt_log") }
+    try Migrations.migrator.migrate(queue)
+    try queue.read { db throws in
+        #expect(try Row.fetchAll(db, sql: "select * from prompt_log") == before)
+        #expect(try db.columns(in: "prompt_mute").map(\.name) == ["prompt_id"])
+        #expect(try Int.fetchOne(db, sql: "select count(*) from prompt_mute") == 0)
+    }
 }
 
 @Test func v18OpensPopulatedV17WithNoPendingDeletions() throws {

@@ -29,7 +29,7 @@ struct FirstOpenScreen: View {
             Button { begin(.quick) } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Tell a quick story").font(.headline)
-                    Text("One question. A few minutes. Finish whenever you're done.").font(.footnote).opacity(0.85)
+                    Text("Start wherever you like. Finish whenever you’re done.").font(.footnote).opacity(0.85)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).padding()
                 .background(RoundedRectangle(cornerRadius: 16).fill(Theme.olive)).foregroundStyle(.white)

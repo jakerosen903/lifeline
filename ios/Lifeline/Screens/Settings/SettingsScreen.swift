@@ -10,6 +10,8 @@ struct SettingsScreen: View {
     @State private var hasLegacyKey = false
     @State private var keyError: String?
     @State private var confirmRemoval = false
+    @State private var hasHiddenQuestions = false
+    @State private var questionError = false
     @State private var backup: BackupViewModel?
 
     var body: some View {
@@ -40,6 +42,20 @@ struct SettingsScreen: View {
 
                 SpeaksSection()
 
+                if hasHiddenQuestions || questionError {
+                    Section("Story questions") {
+                        Button("Show hidden questions again") {
+                            do {
+                                try deps.promptLog.resetMutes()
+                                hasHiddenQuestions = false
+                                questionError = false
+                            } catch { questionError = true }
+                        }
+                        .accessibilityIdentifier("settings.resetQuestions")
+                        if questionError { Text("Couldn’t update hidden questions. Try again.") }
+                    }
+                }
+
                 if let backup {
                     YourCopySection(viewModel: backup)
                 }
@@ -52,6 +68,8 @@ struct SettingsScreen: View {
                 Button("Done") { dismiss() }.accessibilityIdentifier("settings.done")
             }
             .onAppear {
+                do { hasHiddenQuestions = try !deps.promptLog.mutedIDs().isEmpty }
+                catch { questionError = true }
                 if !deps.allowsProcessing {
                     do { hasLegacyKey = try deps.secrets.read(.anthropicAPIKey) != nil }
                     catch { keyError = "Couldn’t check for an old API key. Try opening Settings again." }

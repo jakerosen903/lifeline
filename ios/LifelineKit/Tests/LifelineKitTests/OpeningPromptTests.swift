@@ -2,9 +2,6 @@ import Foundation
 import Testing
 @testable import LifelineKit
 
-private func item(_ text: String, payoff: Int) -> CuriosityItem {
-    CuriosityItem(id: .init(), kind: .unresolvedAnchor, text: text, payoffCount: payoff, status: .open, sourceMemoryID: nil, targetMemoryID: nil)
-}
 private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
 @Test func bankLoadsWithHouseFirstAndNoDuplicateIDs() throws {
@@ -14,50 +11,6 @@ private let now = Date(timeIntervalSince1970: 1_800_000_000)
     #expect(Set(bank.map(\.id)).count == bank.count)
     #expect(bank.dropFirst().allSatisfy { $0.text.hasSuffix("?") && $0.text.filter { $0 == "?" }.count == 1 })
     #expect(!bank.contains { $0.text.lowercased().contains("what year") || $0.text.lowercased().contains("when were you born") }, "never a date question")
-}
-
-@Test func firstSessionOpensWithTheHouse() throws {
-    let bank = try PromptBank.load()
-    let opening = OpeningChooser.choose(curiosity: [], bank: bank, lastUsed: [:])
-    #expect(opening.main.logID == "house")
-    #expect(opening.alternates.map(\.logID) == bank[1...3].map(\.id))
-}
-
-@Test func usedPromptsRotateUntilTheBankIsExhausted() throws {
-    let bank = try PromptBank.load()
-    let afterOne = OpeningChooser.choose(curiosity: [], bank: bank, lastUsed: ["house": now])
-    #expect(afterOne.main.logID == bank[1].id)
-    var used: [String: Date] = [:]
-    for (i, prompt) in bank.enumerated() { used[prompt.id] = now.addingTimeInterval(Double(i) * 86_400) }
-    let exhausted = OpeningChooser.choose(curiosity: [], bank: bank, lastUsed: used)
-    #expect(exhausted.main.logID == "house", "the least recently used comes back first")
-}
-
-@Test func relativeDateEvidenceNeverBecomesAnOpening() throws {
-    let bank = try PromptBank.load()
-    let clues = [item("Maya climbed it", payoff: 40), item("the move", payoff: 2)]
-    let opening = OpeningChooser.choose(curiosity: clues, bank: bank, lastUsed: ["house": now])
-    #expect(opening.main.logID == "meal")
-    #expect(opening.main.text == "What’s a meal you can still taste when you think about it?")
-    #expect(opening.alternates == bank[2...4].map(OpeningPrompt.scene))
-}
-
-@Test func legacyFragmentsCannotLeadEvenFromAMatchingPage() throws {
-    let maya = SessionSubject(entityID: .init(), title: "Maya", isOwner: false)
-    var clue = item("Maya climbed it?", payoff: 9)
-    clue.entityID = maya.entityID
-    let fragment = entityItem("Maya climbed it", entity: maya.entityID)
-    let opening = OpeningChooser.choose(subject: maya, curiosity: [clue, fragment], bank: try PromptBank.load(), lastUsed: [:])
-    #expect(opening.main == .subject(maya, text: "Tell me about Maya."))
-}
-
-@Test func alternatesNeverRepeatTheMain() throws {
-    let bank = try PromptBank.load()
-    for used in [[:], ["house": now], ["house": now, bank[1].id: now]] {
-        let opening = OpeningChooser.choose(curiosity: [], bank: bank, lastUsed: used)
-        #expect(!opening.alternates.map(\.logID).contains(opening.main.logID))
-        #expect(Set(opening.alternates.map(\.logID)).count == 3)
-    }
 }
 
 @Test func promptLogRecordsTheLatestUse() throws {
@@ -73,100 +26,116 @@ private let now = Date(timeIntervalSince1970: 1_800_000_000)
     #expect(used["house"] == now.addingTimeInterval(60) && used["meal"] == now)
 }
 
-// MARK: - A session about a subject
-
-private func entityItem(_ text: String, entity: EntityID?, payoff: Int = 1, status: CuriosityStatus = .open) -> CuriosityItem {
-    CuriosityItem(id: .init(), kind: .personWithoutMoment, text: text, payoffCount: payoff, status: status,
-                  sourceMemoryID: nil, targetMemoryID: nil, entityID: entity)
+private func draft(_ topic: StoryTopic = .scene, used: [String: Date] = [:],
+                   muted: Set<String> = [], show: Bool = true) throws -> StoryDraft {
+    try StoryDraft(topic: topic, bank: StoryQuestionBank.load(), lastUsed: used, muted: muted, showQuestion: show)
 }
 
-@Test func aSubjectWithAnOpenSceneQuestionOpensWithIt() throws {
-    let bank = try PromptBank.load()
-    let maya = SessionSubject(entityID: .init(), title: "Maya", isOwner: false)
-    let question = entityItem("Is there one time with Maya that stands out?", entity: maya.entityID)
-    let other = entityItem("Is there one time with Sam that stands out?", entity: .init(), payoff: 9)
-    let usedYesterday = ["curiosity:\(question.id.rawValue)": now.addingTimeInterval(-86_400)]
-    let opening = OpeningChooser.choose(subject: maya, curiosity: [other, question], bank: bank, lastUsed: usedYesterday)
-    #expect(opening.main == .curiosity(question, text: question.text), "only the selected page supplies a question")
+@Test func aTabCanStartSilentlyAndAQuestionIsOptional() throws {
+    var story = try draft(show: false)
+    #expect(story.opening == nil)
+    story.anotherQuestion()
+    #expect(story.opening?.id == "v2.scene.table")
+    story.anotherQuestion()
+    #expect(story.opening?.id == "v2.scene.street")
+    story.useOwnStory()
+    #expect(story.opening == nil)
+    #expect(try draft().opening?.id == "v2.scene.table", "preview changes never commit history")
 }
 
-@Test func aSubjectsDismissedOrAnsweredQuestionDoesNotLead() throws {
-    let bank = try PromptBank.load()
-    let maya = SessionSubject(entityID: .init(), title: "Maya", isOwner: false)
-    let dismissed = entityItem("Is there one time with Maya that stands out?", entity: maya.entityID, status: .dismissed)
-    let answered = entityItem("What was Maya like?", entity: maya.entityID, payoff: 5, status: .answered)
-    let opening = OpeningChooser.choose(subject: maya, curiosity: [dismissed, answered], bank: bank, lastUsed: [:])
-    #expect(opening.main == .subject(maya, text: "Tell me about Maya."))
+@Test func sceneQuestionsNeverUseDateCluesOrLegacyHistory() throws {
+    var story = try draft(used: ["house": now, "photo": now, "scene.table": now])
+    #expect(story.opening?.text == "When dinner was over, who stayed at the table?")
+    while let opening = story.opening {
+        #expect(opening.id.hasPrefix("v2.scene."))
+        #expect(!opening.text.contains("Maya climbed it"))
+        #expect(opening.text == opening.modelText)
+        story.anotherQuestion()
+    }
 }
 
-@Test func aSubjectWithNoQuestionOpensWithItsTitle() throws {
-    let bank = try PromptBank.load()
-    let volvo = SessionSubject(entityID: .init(), title: "Dad's Volvo", isOwner: false)
-    let opening = OpeningChooser.choose(subject: volvo, curiosity: [], bank: bank, lastUsed: [:])
-    #expect(opening.main.text == "Tell me about Dad's Volvo.")
-    #expect(opening.main.logID == "subject:\(volvo.entityID.rawValue)")
+@Test func aPhotoWinsAndNeverChangesTheTopic() throws {
+    let maya = SessionSubject(entityID: .init(), type: .person, title: "Maya", isOwner: false, modelTitle: "Maya")
+    let photo = PhotoID()
+    var story = try draft(StoryTopic(photo: photo, subject: maya), used: ["photo": now])
+    for id in ["frame", "after", "noise", "why"] {
+        #expect(story.opening?.id == "v2.photo." + id)
+        story.anotherQuestion()
+    }
+    story.useOwnStory()
+    #expect(story.topic == .photo(photo))
+    #expect(story.opening == nil)
 }
 
-@Test func theOwnerAsSubjectOpensWithThemself() throws {
-    let bank = try PromptBank.load()
-    let owner = SessionSubject(entityID: .init(), title: "Ines", isOwner: true)
-    let opening = OpeningChooser.choose(subject: owner, curiosity: [], bank: bank, lastUsed: [:])
-    #expect(opening.main.text == "Tell me something about yourself.")
+@Test func aPageKeepsItsTypeAndLocalNamesStayLocal() throws {
+    for type in EntityType.allCases {
+        let subject = SessionSubject(entityID: .init(), type: type, title: "Page title", isOwner: false, modelTitle: "Maya")
+        var story = try draft(.subject(subject))
+        var ids = Set<String>()
+        while let opening = story.opening {
+            #expect(opening.id.hasPrefix("v2." + type.rawValue + "."))
+            #expect(ids.insert(opening.id).inserted)
+            #expect(opening.modelText.isEmpty)
+            #expect(!opening.text.contains("Page title"))
+            if type == .person { #expect(opening.text.contains("Maya")) }
+            story.anotherQuestion()
+        }
+        #expect(ids.count >= 2)
+        story.anotherQuestion()
+        #expect(!story.hasAnother && story.opening == nil)
+        #expect(story.topic == .subject(subject))
+    }
 }
 
-@Test func aSubjectKeepsTheSceneAlternates() throws {
-    let bank = try PromptBank.load()
-    let maya = SessionSubject(entityID: .init(), title: "Maya", isOwner: false)
-    let opening = OpeningChooser.choose(subject: maya, curiosity: [], bank: bank, lastUsed: [:])
-    #expect(opening.alternates == bank.prefix(3).map(OpeningPrompt.scene))
+@Test func excludedAndUnknownPeopleGetNeutralPersonQuestions() throws {
+    for excluded in [true, false] {
+        let person = SessionSubject(entityID: .init(), type: .person, title: "Robyn Vale", isOwner: false,
+                                    excludedFromAI: excluded, modelTitle: excluded ? "Robyn" : nil)
+        let first = try #require(draft(.subject(person)).opening)
+        #expect(first.text == "When did this person catch you off guard?")
+        #expect(first.modelText.isEmpty)
+    }
 }
 
-@Test func aSubjectsHigherPayoffQuestionLeads() throws {
-    let bank = try PromptBank.load()
-    let maya = SessionSubject(entityID: .init(), title: "Maya", isOwner: false)
-    let small = entityItem("What was Maya like?", entity: maya.entityID, payoff: 1)
-    let big = entityItem("Is there one time with Maya that stands out?", entity: maya.entityID, payoff: 4)
-    let opening = OpeningChooser.choose(subject: maya, curiosity: [small, big], bank: bank, lastUsed: [:])
-    #expect(opening.main == .curiosity(big, text: big.text))
+@Test func ownerGetsScenesWithoutBeingAskedAboutThemselfInThirdPerson() throws {
+    let owner = SessionSubject(entityID: .init(), type: .person, title: "Ines", isOwner: true)
+    let first = try #require(draft(.subject(owner)).opening)
+    #expect(first.id == "v2.scene.table")
+    #expect(first.modelText.isEmpty)
 }
 
-@Test func aSubjectExcludedFromAIDoesNotNameItselfInTheOpening() throws {
-    let bank = try PromptBank.load()
-    let secret = SessionSubject(entityID: .init(), title: "Maya", isOwner: false, excludedFromAI: true)
-    let opening = OpeningChooser.choose(subject: secret, curiosity: [], bank: bank, lastUsed: [:])
-    #expect(!opening.main.text.contains("Maya"))
-    #expect(opening.main == OpeningChooser.choose(curiosity: [], bank: bank, lastUsed: [:]).main, "the plain tab opening")
+@Test func mutedQuestionsStayExcludedEvenWhenAllAreRecent() throws {
+    let idea = SessionSubject(entityID: .init(), type: .idea, title: "Timing", isOwner: false)
+    let used = ["v2.idea.came": now.addingTimeInterval(-3600), "v2.idea.day": now]
+    var story = try draft(.subject(idea), used: used, muted: ["v2.idea.came"])
+    #expect(story.opening?.id == "v2.idea.day")
+    story.anotherQuestion()
+    #expect(story.opening == nil)
+    #expect(try draft(.subject(idea), muted: Set(used.keys)).opening == nil)
 }
 
-// MARK: - A session about a photo
-
-@Test func aPhotoOpensWithTellMeAboutThisOne() throws {
-    let bank = try PromptBank.load()
-    let id = PhotoID()
-    let openItem = item("graduation", payoff: 2)
-    let opening = OpeningChooser.choose(photo: id, curiosity: [openItem], bank: bank, lastUsed: [:])
-    #expect(opening.main == .photo(id, text: "Tell me about this one."))
-    #expect(opening.main.logID == "photo")
-    #expect(opening.alternates.count == 3)
-    #expect(opening.alternates.allSatisfy { if case .scene = $0 { true } else { false } }, "no alternate is a curiosity item")
-    #expect(opening.alternates.map(\.logID) == bank.prefix(3).map(\.id), "the first three scenes")
+@Test func oldestUseBeatsVarietyAndRecentQuestionsAreALastResort() throws {
+    let idea = SessionSubject(entityID: .init(), type: .idea, title: "Timing", isOwner: false)
+    let weekAgo = now.addingTimeInterval(-7 * 86400)
+    let earlier = now.addingTimeInterval(-19 * 86400)
+    for (came, day, expected) in [(now, weekAgo, "day"), (earlier, weekAgo, "came"),
+                                   (now, now.addingTimeInterval(-60), "day"), (now, now, "came")] {
+        let story = try draft(.subject(idea), used: ["v2.idea.came": came, "v2.idea.day": day])
+        #expect(story.opening?.id == "v2.idea." + expected)
+    }
+    #expect(try draft(.subject(idea), used: ["v2.idea.came": earlier]).opening?.id == "v2.idea.day")
 }
 
-@Test func aPhotoWinsOverASubject() throws {
-    let bank = try PromptBank.load()
-    let maya = SessionSubject(entityID: EntityID(), title: "Maya", isOwner: false)
-    let opening = OpeningChooser.choose(photo: PhotoID(), subject: maya, curiosity: [], bank: bank, lastUsed: [:])
-    #expect(opening.main.logID == "photo")
-}
-
-// PB10: the opening goes to the interviewer's model, so a person from a contact is named by what the owner said.
-@Test func aSubjectFromAContactOpensWithTheSaidNameOrPlainly() throws {
-    let bank = try PromptBank.load()
-    let robyn = SessionSubject(entityID: .init(), title: "Robyn Vale", isOwner: false, modelTitle: "Robyn")
-    #expect(OpeningChooser.choose(subject: robyn, curiosity: [], bank: bank, lastUsed: [:]).main.text == "Tell me about Robyn.")
-    #expect(SessionSubject.barLabel(robyn) == "Tell a story about Robyn Vale", "the screen still shows the page's name")
-    let unnamed = SessionSubject(entityID: .init(), title: "Robyn Vale", isOwner: false, modelTitle: nil)
-    let opening = OpeningChooser.choose(subject: unnamed, curiosity: [], bank: bank, lastUsed: [:])
-    #expect(!opening.main.text.contains("Vale"))
-    #expect(opening.main == OpeningChooser.choose(curiosity: [], bank: bank, lastUsed: [:]).main, "the plain tab opening")
+@Test func differentMoveBreaksTiesThenFileOrderWins() throws {
+    let bank = try StoryQuestionBank.load().filter { ["v2.scene.table", "v2.scene.job", "v2.scene.windows"].contains($0.id) }
+    for date in [nil, now] {
+        var story = StoryDraft(topic: .scene, bank: bank,
+                               lastUsed: date.map { ["v2.scene.job": $0, "v2.scene.windows": $0] } ?? [:],
+                               muted: [], showQuestion: true)
+        #expect(story.opening?.id == "v2.scene.table")
+        story.anotherQuestion()
+        #expect(story.opening?.id == "v2.scene.windows")
+        story.anotherQuestion()
+        #expect(story.opening?.id == "v2.scene.job")
+    }
 }

@@ -60,12 +60,9 @@ import Testing
 }
 
 @Test func unselectedTopicsCannotLeadEvenWhenTheBankIsMissing() {
-    let dated = CuriosityItem(id: .init(), kind: .unresolvedAnchor, text: "Zebra summer", payoffCount: 1, status: .open, sourceMemoryID: nil, targetMemoryID: nil)
-    let entity = CuriosityItem(id: .init(), kind: .ideaWithoutMoment, text: "Is there a moment that brought that to mind?", payoffCount: 1, status: .open,
-                               sourceMemoryID: nil, targetMemoryID: nil, entityID: EntityID())
-    let opening = OpeningChooser.choose(curiosity: [entity, dated], bank: [], lastUsed: [:])
-    #expect(opening.main.logID == "house")
-    #expect(opening.alternates.isEmpty)
+    let draft = StoryDraft(topic: .scene, bank: [], lastUsed: [:], muted: [], showQuestion: true)
+    #expect(draft.opening == nil)
+    #expect(!draft.hasAnother)
 }
 
 // PC-b, PB10: a question goes to the interviewer's model, so a person is named only by a name the owner said.

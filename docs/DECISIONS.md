@@ -2,6 +2,12 @@
 
 One entry per decision. Newest first. Status is Decided, Open, or Superseded.
 
+## 2026-12-25 · Choose a question before recording
+
+**Status** Proposed for the local beta. See [choosing a story question](specs/2026-12-25-story-questions.md).
+
+Let a quick story begin in the speaker’s own words. Offer scoped questions on request, keep photo and page choices intact and leave thinking pauses alone. The first confirmed audio write records the selected template ID once. A skip applies to one draft. Hiding a question persists across drafts until reset in Settings. This supersedes the automatic scene rotation and quiet offer below.
+
 ## 2026-12-25 · A memory label cannot start an interview
 
 **Status** Decided for the local beta. See [opening a story](specs/2026-12-25-opening-a-story.md).
