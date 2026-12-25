@@ -1,12 +1,25 @@
 import XCTest
 
-/// Photo story: "Tell its story" in the photo viewer starts a quick session about that photo. The photo
+/// “Tell its story” in the viewer previews a photo before the person taps Record. The photo
 /// stays on the session screen, the interviewer asks nothing after its opening, and a memory dated from a
 /// photo says so. The seed's first Maya photo is a dated landscape: "taken 14 June 2012".
 final class PhotoStoryUITests: XCTestCase {
     /// Maya's page, her cover in the viewer, then "Tell its story".
     @MainActor
     private func tellMayasCoversStory(_ app: XCUIApplication) { app.tellMayasCoversStory() }
+
+    @MainActor
+    func testCancellingSavedPhotoPreviewKeepsTheCover() {
+        let app = XCUIApplication.launchWithPhotos()
+        app.previewMayasCoverStory()
+        XCTAssertFalse(app.any("photo.viewer").exists)
+        app.buttons["Cancel"].tap()
+        let cover = app.buttons["photo.header"]
+        XCTAssertTrue(app.waitHittable(cover, timeout: 10))
+        XCTAssertEqual(cover.value as? String, "taken 14 June 2012")
+        XCTAssertTrue(app.waitHittable(app.buttons["home.start"], timeout: 5))
+        XCTAssertFalse(app.buttons["session.finish"].exists)
+    }
 
     @MainActor
     func testTellItsStoryStartsASessionWithThePhotoOnScreen() {

@@ -72,8 +72,8 @@ final class HomeViewModel {
     private(set) var lastWasPhoto = false
     /// "Tell a story about a photo" while its sheet is up.
     var photoStart: PhotoStoryStartViewModel?
-    /// The photo the sheet stored; its session starts once the sheet has closed.
-    private var chosenPhoto: Photo?
+    /// Only the explicit Record action can hand a selection to the session cover.
+    private var confirmedPhotoStory: PhotoStoryStartViewModel.Recording?
     /// The sheet last shown, kept past its dismissal so a close with no photo can cancel a copy still on its way.
     private var shownPhotoStart: PhotoStoryStartViewModel?
     /// "Tell another" after a photo session: the entry opens again once the landing's cover has closed.
@@ -131,7 +131,7 @@ final class HomeViewModel {
     private func beginPreview(_ draft: StoryDraft) async {
         let subject: SessionSubject?
         if case .subject(let page) = draft.topic { subject = page } else { subject = nil }
-        await begin(kind: .quick, subject: subject, photo: nil, draft: draft)
+        await begin(kind: .quick, subject: subject, draft: draft)
     }
 
     /// Asks for the microphone, activates audio, presents the session screen, then starts the
@@ -139,66 +139,76 @@ final class HomeViewModel {
     /// A second tap while starting or recording does nothing. The subject is fixed by the caller: a page
     /// change while the microphone prompt is up does not change this session.
     func startSession(kind: SessionKind = .quick, subject: SessionSubject?) async {
-        await begin(kind: kind, subject: subject, photo: nil)
+        await begin(kind: kind, subject: subject)
     }
 
-    /// A session about one photo, from the viewer once it has closed. It shares the guards and the
-    /// microphone path of `startSession`; it is a quick story with no subject page.
-    func startPhotoSession(_ photo: Photo) async {
-        await begin(kind: .quick, subject: nil, photo: photo)
-    }
-
-    private func begin(kind: SessionKind, subject: SessionSubject?, photo: Photo?, draft: StoryDraft? = nil) async {
-        guard !isStarting, activeSession == nil else { return }
-        isStarting = true
-        defer { isStarting = false }
-        startError = nil
-        guard await deps.requestMicrophone() else {
-            startError = .microphoneDenied
-            return
-        }
+    private func prepareAudio() async -> StartError? {
+        guard await deps.requestMicrophone() else { return .microphoneDenied }
         do {
             SegmentPlayer.stopActivePlayback()
             try deps.activateAudio()
+            return nil
         } catch {
+            return .audio(error.localizedDescription)
+        }
+    }
+
+    private func begin(kind: SessionKind, subject: SessionSubject?, draft: StoryDraft? = nil) async {
+        guard !isStarting, presented == nil, photoStart == nil else { return }
+        isStarting = true
+        defer { isStarting = false }
+        startError = nil
+        if let error = await prepareAudio() {
             retryDraft = draft
-            startError = .audio(error.localizedDescription)
+            startError = error
             return
         }
-        let story = draft ?? deps.storyDraft(topic: StoryTopic(photo: photo?.id, subject: subject),
-                                            showQuestion: subject != nil || photo != nil || kind == .settleIn)
-        let vm = SessionViewModel(deps: deps, kind: kind, subject: subject, photo: photo, draft: story)
+        let story = draft ?? deps.storyDraft(topic: StoryTopic(subject: subject),
+                                             showQuestion: subject != nil || kind == .settleIn)
+        let vm = SessionViewModel(deps: deps, kind: kind, subject: subject, photo: nil, draft: story)
         presented = .session(vm)
         await vm.start()
     }
 
-    /// "Tell a story about a photo": the sheet that explains, asks, and shows the grid or the picker. A tap while a
-    /// session is starting or recording does nothing, as for every start.
-    func tellAboutAPhoto() {
-        guard !isStarting, activeSession == nil, photoStart == nil else { return }
+    /// Saved photos and new selections both wait in preview until the person taps Record.
+    func tellAboutAPhoto(_ saved: Photo? = nil) {
+        guard !isStarting, presented == nil, photoStart == nil, questionPreview == nil else { return }
         startError = nil
-        let start = PhotoStoryStartViewModel(source: deps.photoPickSource, library: deps.photos) { [weak self] start, photo in
-            // A cancelled sheet stores nothing (`cancel()`); this guard is the backstop for a store already under way.
-            guard let self, self.photoStart === start else { return }
-            self.chosenPhoto = photo
+        let start = PhotoStoryStartViewModel(deps: deps) { [weak self] owner, recording in
+            guard let self, self.photoStart === owner, !self.isStarting else { return }
+            self.isStarting = true
+            let error = await self.prepareAudio()
+            guard self.photoStart === owner, !owner.isCancelled else {
+                if error == nil { self.deps.deactivateAudio() }
+                self.isStarting = false
+                return
+            }
+            if let error {
+                owner.startError = error
+                self.isStarting = false
+                return
+            }
+            self.confirmedPhotoStory = recording
             self.photoStart = nil
         }
         shownPhotoStart = start
+        if let saved { start.select(.saved(saved)) }
         photoStart = start
     }
 
-    /// The sheet has gone: now the session can present its cover. The photo was stored with no link while the sheet
-    /// was up, and nothing can sweep it before the session row points at it: the sweep runs at launch and before a
-    /// copy in Settings, a sheet that cannot be open under this one, and from here to the row there is no tap but the
-    /// microphone prompt. If the microphone is refused, no row is made and the next sweep rightly removes the photo.
+    /// A dismissal without a confirmed recording discards just this sheet’s draft.
     func photoStartClosed() {
-        defer { shownPhotoStart = nil }
-        guard let photo = chosenPhoto else {
-            shownPhotoStart?.cancel()
-            return
+        let recording = confirmedPhotoStory
+        confirmedPhotoStory = nil
+        shownPhotoStart?.close(transferring: recording?.staged?.id)
+        shownPhotoStart = nil
+        guard let recording else { return }
+        let vm = SessionViewModel(deps: deps, kind: .quick, subject: nil, photo: recording.photo, draft: recording.draft)
+        presented = .session(vm)
+        Task {
+            defer { isStarting = false }
+            await vm.start(stagedPhoto: recording.staged)
         }
-        chosenPhoto = nil
-        Task { await startPhotoSession(photo) }
     }
 
     /// The session or landing cover has gone. Swapping the session for its landing also passes here, with nothing pending.

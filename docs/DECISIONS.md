@@ -2,6 +2,12 @@
 
 One entry per decision. Newest first. Status is Decided, Open, or Superseded.
 
+## 2026-12-25 · Preview a photo before recording
+
+**Status** Proposed for the local beta. See [photo story preview](specs/2026-12-25-photo-story-preview.md).
+
+Start with the system picker. Offer library access only when someone opens Favorites. Keep the chosen photo and question in a private draft until they tap Record. Save the photo and session together. Cancelling a preview leaves existing photos, stories and question history alone.
+
 ## 2026-12-25 · Choose a question before recording
 
 **Status** Proposed for the local beta. See [choosing a story question](specs/2026-12-25-story-questions.md).

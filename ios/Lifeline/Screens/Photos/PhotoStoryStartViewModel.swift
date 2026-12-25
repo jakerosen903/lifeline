@@ -4,56 +4,79 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
-/// "Tell a story about a photo", from the tap to a stored photo: the explanation and the system prompt the first
-/// time, then the grid or the picker (`PhotoStoryStart.route`). A tapped or picked photo is stored with no link and
-/// handed to `onChosen`; the sheet then closes, and the session starts once it is gone. A failure shows the S4 error
-/// line and starts nothing.
+/// Loading and previewing a picture are separate from owning a recording.
+/// Every selection has its own lifetime, including a slow iCloud handoff.
 @MainActor
 @Observable
 final class PhotoStoryStartViewModel: Identifiable {
+    enum Selection {
+        case favorite(LibraryPhoto)
+        case picker(PhotosPickerItem)
+        case file(URL)
+        case saved(Photo)
+    }
+
+    struct Preview {
+        let image: UIImage
+        let photo: Photo
+        let staged: PhotoStoryDraft?
+        var draft: StoryDraft
+    }
+
+    struct Recording {
+        let photo: Photo?
+        let staged: PhotoStoryDraft?
+        let draft: StoryDraft
+    }
+
     let id = UUID()
-    /// Nil until `load()` has read the access.
-    private(set) var start: PhotoStoryStart?
-    var isLoaded: Bool { start != nil }
-    /// The grid's photos, newest first.
+    let deps: Dependencies
+    private(set) var start = PhotoStoryStart.initial
     private(set) var photos: [LibraryPhoto] = []
-    /// "Adding the photo…" shows while this is true.
+    private(set) var preview: Preview?
     private(set) var isAdding = false
+    private(set) var isStarting = false
+    private(set) var isCancelled = false
     private(set) var error: String?
-    /// "All photos" was tapped in the grid: the picker shows in the same sheet.
-    var showsAllPhotos = false
-    @ObservationIgnored private let source: any PhotoPickSource
-    @ObservationIgnored private let library: PhotoLibrary
-    @ObservationIgnored private let onChosen: (PhotoStoryStartViewModel, Photo) -> Void
-    /// The thumbnails that arrived, kept while the sheet is up, so a tile that scrolls back shows its image at once.
-    /// Not observed: each tile holds its own image, and one arrival must redraw one tile, not the grid.
+    private(set) var notice: String?
+    var startError: HomeViewModel.StartError?
+    private(set) var idea = PhotoStoryIdea.offCamera
+    private(set) var chosenIdea: PhotoStoryIdea?
+
     @ObservationIgnored private var thumbnails: [String: UIImage] = [:]
-    /// The sheet closed with no photo chosen: a copy still on its way is not stored.
-    @ObservationIgnored private(set) var isCancelled = false
+    @ObservationIgnored private var selection: Selection?
+    @ObservationIgnored private var request: UUID?
+    @ObservationIgnored private var loading: Task<Void, Never>?
+    private let onRecord: (PhotoStoryStartViewModel, Recording) async -> Void
+    private var source: any PhotoPickSource { deps.photoPickSource }
+    private var library: PhotoLibrary { deps.photos }
 
-    /// Reads nothing: the sheet calls `load()` when it is on screen.
-    init(source: any PhotoPickSource, library: PhotoLibrary, onChosen: @escaping (_ from: PhotoStoryStartViewModel, _ photo: Photo) -> Void) {
-        self.source = source
-        self.library = library
-        self.onChosen = onChosen
+    init(deps: Dependencies, onRecord: @escaping (PhotoStoryStartViewModel, Recording) async -> Void) {
+        self.deps = deps
+        self.onRecord = onRecord
     }
 
-    /// The access as it is now, so a change made in Settings between two starts applies to this one.
-    func load() async {
-        let access = source.access()
-        if access == .notAsked { start = .explain } else { await show(access) }
+    func anotherIdea() {
+        idea = idea.next
+        chosenIdea = nil
     }
 
-    /// "Continue" on the explanation: the system prompt, then what its answer allows.
-    func continueTapped() async {
-        let access = await source.requestAccess()
-        // The system always answers; a status still "not asked" would only bring the explanation back, so it counts as none.
-        await show(access == .notAsked ? .none : access)
-    }
+    func toggleIdea() { chosenIdea = chosenIdea == idea ? nil : idea }
 
-    private func show(_ access: PhotoAccess) async {
-        photos = await source.photos()
-        start = PhotoStoryStart.route(access: access, photoCount: photos.count)
+    func favorites(ask: Bool = false) async {
+        guard !isCancelled, !isStarting, !isAdding, preview == nil else { return }
+        let token = UUID()
+        request = token
+        let access = ask ? await source.requestAccess() : source.access()
+        guard request == token else { return }
+        let allowed = access == .full || access == .limited
+        let items = allowed ? await source.photos() : []
+        guard request == token else { return }
+        photos = items
+        start = .favorites(access: access, photoCount: items.count)
+        if start == .picker {
+            notice = allowed ? "No photos to show here. Choose one below." : "You can still choose a photo below."
+        }
     }
 
     /// A thumbnail that already arrived, or nil. No read and no wait, so a tile can show it while it is made.
@@ -69,49 +92,121 @@ final class PhotoStoryStartViewModel: Identifiable {
         return image
     }
 
-    /// The sheet closed before a photo was chosen ("Cancel" or a swipe), perhaps while one is being copied.
-    func cancel() { isCancelled = true }
+    /// The sheet can disappear by swiping, closing or handing a draft to the recorder.
+    func close(transferring id: UUID? = nil) {
+        isCancelled = true
+        releaseSelection(transferring: id)
+    }
 
-    /// A tap in the grid: copies the original, stores it unless the sheet closed meanwhile, removes the copy.
-    /// A second tap while one adds does nothing.
-    func pick(_ photo: LibraryPhoto) async {
-        await adding {
-            try await CancellablePhotoStore.fetchAndStore(fetch: { try await source.file(for: photo) }, assetLocalID: photo.id,
-                                                          into: library, isCancelled: { isCancelled })
+    func changePhoto() {
+        guard !isStarting else { return }
+        releaseSelection()
+        photos = []
+        notice = nil
+        start = .picker
+    }
+
+    private func releaseSelection(transferring id: UUID? = nil) {
+        request = nil
+        loading?.cancel()
+        loading = nil
+        selection = nil
+        if let staged = preview?.staged, staged.id != id {
+            Task { [library] in await library.discardStory(staged) }
         }
-    }
-
-    /// A photo from the system picker, through the S4 picked-copy path, which removes its copy. "Adding the photo…"
-    /// shows from now: the hand-over can take seconds for a photo in iCloud.
-    func picked(_ item: PhotosPickerItem) async {
-        await adding {
-            var stored: Result<Photo?, any Error> = .failure(PhotoImport.Error.unreadable)
-            try await PickedPhotoFile.receive(item) { file, assetLocalID in
-                do { stored = .success(try await self.store(file, assetLocalID: assetLocalID)) } catch { stored = .failure(error) }
-            }
-            return try stored.get()
-        }
-    }
-
-    /// Under `-uiTesting-pickPhoto`: the test's file, which the test owns and which stays.
-    func picked(fileAt file: URL) async {
-        await adding { try await store(file, assetLocalID: nil) }
-    }
-
-    private func store(_ file: URL, assetLocalID: String?) async throws -> Photo? {
-        try await CancellablePhotoStore.store(fileAt: file, assetLocalID: assetLocalID, into: library, isCancelled: { isCancelled })
-    }
-
-    /// Nil from `store`: the sheet was cancelled, so nothing was stored and nothing starts.
-    private func adding(_ store: () async throws -> Photo?) async {
-        guard !isAdding else { return }
-        isAdding = true
+        preview = nil
+        isAdding = false
         error = nil
-        defer { isAdding = false }
-        do {
-            if let photo = try await store() { onChosen(self, photo) }
-        } catch {
-            self.error = "Could not add this photo: \(error.localizedDescription)"
+        startError = nil
+    }
+
+    func retry() {
+        if let selection { select(selection) }
+    }
+
+    func select(_ choice: Selection) {
+        guard !isCancelled, !isStarting, !isAdding, preview == nil else { return }
+        let token = UUID()
+        request = token
+        selection = choice
+        notice = nil
+        error = nil
+        isAdding = true
+        loading = Task { await load(choice, token: token) }
+    }
+
+    private func load(_ choice: Selection, token: UUID) async {
+        var staged: PhotoStoryDraft?
+        defer {
+            if request == token {
+                isAdding = false
+                loading = nil
+            }
         }
+        do {
+            try Task.checkCancellation()
+            let photo: Photo
+            let url: URL
+            if case .saved(let saved) = choice {
+                photo = saved
+                url = library.url(for: saved)
+            } else {
+                let prepared = try await stage(choice)
+                staged = prepared
+                photo = prepared.photo
+                url = prepared.previewURL
+            }
+            try Task.checkCancellation()
+            let image = try await Self.decode(url)
+            guard request == token, !Task.isCancelled else { throw CancellationError() }
+            selection = nil
+            preview = Preview(image: image, photo: photo, staged: staged,
+                              draft: deps.storyDraft(topic: .photo(photo.id), showQuestion: true, photoIdea: chosenIdea))
+        } catch {
+            if let staged { await library.discardStory(staged) }
+            guard request == token, !Task.isCancelled else { return }
+            self.error = "Couldn’t load this photo. If it’s in iCloud, check your connection and try again."
+        }
+    }
+
+    private func stage(_ choice: Selection) async throws -> PhotoStoryDraft {
+        switch choice {
+        case .favorite(let item):
+            let file = try await source.file(for: item)
+            defer { try? FileManager.default.removeItem(at: file) }
+            try Task.checkCancellation()
+            return try await library.stageStory(fileAt: file, assetLocalID: item.id)
+        case .picker(let item):
+            guard let file = try await item.loadTransferable(type: PickedPhotoFile.self) else { throw PhotoImport.Error.unreadable }
+            defer { try? FileManager.default.removeItem(at: file.url) }
+            try Task.checkCancellation()
+            return try await library.stageStory(fileAt: file.url, assetLocalID: item.itemIdentifier)
+        case .file(let file):
+            return try await library.stageStory(fileAt: file, assetLocalID: nil)
+        case .saved:
+            throw PhotoImport.Error.unreadable
+        }
+    }
+
+    @concurrent private static func decode(_ url: URL) async throws -> UIImage {
+        UIImage(cgImage: try PhotoStoryDraft.previewImage(at: url))
+    }
+
+    func anotherQuestion() { preview?.draft.anotherQuestion() }
+    func ownStory() { preview?.draft.useOwnStory() }
+    func onlyKnowPicture() { preview?.draft.onlyKnowPicture() }
+
+    func record(withoutPhoto: Bool = false) async {
+        guard !isCancelled, !isStarting, !isAdding else { return }
+        let recording: Recording
+        if withoutPhoto {
+            recording = Recording(photo: nil, staged: nil, draft: deps.storyDraft(topic: .scene, showQuestion: false))
+        } else if let preview {
+            recording = Recording(photo: preview.photo, staged: preview.staged, draft: preview.draft)
+        } else { return }
+        startError = nil
+        isStarting = true
+        await onRecord(self, recording)
+        if startError != nil { isStarting = false }
     }
 }

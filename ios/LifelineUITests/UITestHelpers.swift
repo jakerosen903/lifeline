@@ -178,8 +178,8 @@ extension XCUIApplication {
         return app
     }
 
-    /// Maya's page, her cover in the viewer, then "Tell its story": a live photo session about her dated photo.
-    func tellMayasCoversStory() {
+    /// The viewer hands off the saved photo to a private preview.
+    func previewMayasCoverStory() {
         openEntityPage("Maya")
         XCTAssertTrue(waitHittable(buttons["photo.header"], timeout: 10), "Maya's cover is on screen")
         buttons["photo.header"].tap()
@@ -187,7 +187,20 @@ extension XCUIApplication {
         XCTAssertTrue(waitHittable(tell, timeout: 5), "the viewer offers Tell its story")
         XCTAssertEqual(tell.label, "Tell its story")
         tell.tap()
-        XCTAssertTrue(buttons["session.finish"].waitForExistence(timeout: 10), "the session starts")
+        assertPhotoPreview()
+    }
+
+    func assertPhotoPreview(file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(any("photo.preview").waitForExistence(timeout: 10), "the picture is ready", file: file, line: line)
+        XCTAssertTrue(staticTexts["question.preview"].waitForExistence(timeout: 5), "the prompt is visible", file: file, line: line)
+        XCTAssertTrue(waitHittable(buttons["photo.record"], timeout: 5), "Record is available", file: file, line: line)
+        XCTAssertFalse(buttons["session.finish"].exists, "selecting a photo does not start a session", file: file, line: line)
+    }
+
+    func tellMayasCoversStory() {
+        previewMayasCoverStory()
+        buttons["photo.record"].tap()
+        XCTAssertTrue(buttons["session.finish"].waitForExistence(timeout: 10), "the session starts after Record")
     }
 
     /// Launches with `-uiTesting-seedSpine`: Jordan (born 1990) with six placed moments, a gap of three years, one named
