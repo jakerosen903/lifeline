@@ -21,7 +21,9 @@ public enum InterviewerContext {
             texts.append(segment.text)
             characters += segment.text.count
         }
-        let recent = turns.filter { $0.sessionID == session }.sorted { $0.startMs < $1.startMs }.suffix(3).map(\.text)
+        // The opening has its own privacy-filtered field. A spoken page name must
+        // never return through the recent-turn history.
+        let recent = turns.filter { $0.sessionID == session && $0.kind != .opening }.sorted { $0.startMs < $1.startMs }.suffix(3).map(\.text)
         return InterviewerRequest(segments: texts, opening: opening, stage: stage, recentTurns: Array(recent), newestSegment: usable.first?.id)
     }
 }

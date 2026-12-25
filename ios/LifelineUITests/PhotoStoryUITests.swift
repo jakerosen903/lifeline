@@ -20,7 +20,7 @@ final class PhotoStoryUITests: XCTestCase {
         XCTAssertEqual(photo.value as? String, "taken 14 June 2012")
         let opening = app.staticTexts["session.prompt"]
         XCTAssertTrue(opening.waitForExistence(timeout: 5))
-        XCTAssertEqual(opening.label, "Tell me about this one.")
+        XCTAssertEqual(opening.label, "What was happening just outside the frame?")
         XCTAssertLessThan(photo.frame.maxY, opening.frame.minY, "the photo sits above the question")
     }
 

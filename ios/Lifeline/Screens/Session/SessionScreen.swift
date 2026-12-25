@@ -2,7 +2,7 @@ import LifelineKit
 import SwiftUI
 
 /// R2 Listen (default) and R3 Transcript & memories, one segmented control apart. Below them
-/// the offers of the moment (a disclosure card, the wrap-up, the next question), then Pause and
+/// the offers of the moment (a disclosure card, the wrap-up), then Pause and
 /// Finish. Nothing about time appears for a quick story.
 struct SessionScreen: View {
     @Bindable var viewModel: SessionViewModel
@@ -77,7 +77,7 @@ struct SessionScreen: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 sessionPhoto
-                promptCard(compact: false, chips: hasText)
+                promptCard(compact: false)
                 if let turn = viewModel.latestTurn {
                     // A cut turn is marked in the transcripts; here it would change while the person speaks.
                     TurnLine(turn: turn, font: .system(.headline, design: .serif), identifier: "session.turn", marksCutOff: false)
@@ -171,7 +171,7 @@ struct SessionScreen: View {
 
     /// The prompt stays on screen so the person can think about what to say next. In the review
     /// view it shrinks once words arrive, leaving room for the transcript.
-    private func promptCard(compact: Bool, chips: Bool = false) -> some View {
+    private func promptCard(compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             if compact {
                 Text(viewModel.prompt)
@@ -180,33 +180,13 @@ struct SessionScreen: View {
                     .accessibilityIdentifier("session.prompt")
             } else {
                 Text(viewModel.prompt).titleStyle().accessibilityIdentifier("session.prompt")
-                if chips {
-                    FlowLayout(spacing: 6) {
-                        ForEach(Array(viewModel.alternates.enumerated()), id: \.offset) { index, text in
-                            Button { viewModel.swapIn(alternate: index) } label: {
-                                // A whole prompt: two lines rather than cut short in a narrow row.
-                                Text(text).font(.caption).lineLimit(2).multilineTextAlignment(.leading)
-                                    .padding(.horizontal, 10).padding(.vertical, 5)
-                                    .background(Capsule().fill(Theme.sand))
-                                    .foregroundStyle(Theme.ink)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("session.alternate")
-                        }
-                    }
-                } else {
-                    ForEach(Array(viewModel.alternates.enumerated()), id: \.offset) { index, text in
-                        Button { viewModel.swapIn(alternate: index) } label: {
-                            Text(text).font(.footnote).foregroundStyle(Theme.secondaryText).multilineTextAlignment(.leading)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("session.alternate")
-                    }
+                if viewModel.isRecording, !viewModel.arc.heavy, viewModel.disclosure == nil {
+                    QuestionActions(draft: viewModel.draft, log: viewModel.deps.promptLog,
+                                    another: viewModel.anotherQuestion, ownStory: viewModel.useOwnStory)
                 }
             }
         }
         .animation(.default, value: compact)
-        .animation(.default, value: chips)
     }
 
     /// Final words waiting for their segment, then the utterance in progress. Nothing vanishes
@@ -237,13 +217,9 @@ struct SessionScreen: View {
             if viewModel.wrapUpOffered {
                 WrapUpBanner(onFinish: { Task { await viewModel.finish() } }, onKeepGoing: { viewModel.keepGoing() })
             }
-            if let next = viewModel.nextPrompt {
-                NextPromptOffer(text: next.text, onTake: { viewModel.takeNextPrompt() }, onLater: { viewModel.declineNextPrompt() })
-            }
         }
         .padding(.horizontal, 24)
         .animation(.default, value: viewModel.wrapUpOffered)
-        .animation(.default, value: viewModel.nextPrompt?.logID)
         .animation(.default, value: viewModel.disclosure)
     }
 

@@ -221,8 +221,9 @@ public actor SessionRecorder {
     }
 
     /// Cuts the turn that is playing, if any: the person asked for quiet. The voice reports its end, interrupted.
-    public func interruptTurn() async {
+    public func interruptTurn(ifPlaying id: InterviewerTurnID? = nil) async {
         guard let row = session, row.endedAt == nil else { return }
+        if let id, state.speakingTurn != id { return }
         await voice.interrupt()
     }
 

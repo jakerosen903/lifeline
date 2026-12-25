@@ -3,8 +3,7 @@ import LifelineKit
 
 /// The live session. Owns the recorder, the extraction queue, the card queue, the arc and, when
 /// "Lifeline speaks" is on, the interviewer loop. Off, the session only listens: there is no loop and no turn.
-/// A quick story never sees the clock; settling in is offered the next question when the room
-/// goes quiet and a wrap-up at the planned length. Finishing never waits for sorting.
+/// A pause leaves the current question alone. Settle in still offers a wrap-up at the planned length.
 @MainActor
 @Observable
 final class SessionViewModel: Identifiable {
@@ -20,14 +19,13 @@ final class SessionViewModel: Identifiable {
     private(set) var startError: String?
     private(set) var stopError: String?
     private(set) var extractionStatus: String?
-    private(set) var opening: Opening { didSet { snapshot.opening = opening.main.text } }
+    private(set) var draft: StoryDraft
+    private let opening: OpeningPrompt?
     private(set) var arc: SessionArc { didSet { snapshot.stage = arc.stage } }
     /// The question and the stage, as the interviewer's context reads them off the main actor.
     private let snapshot: SessionSnapshot
     /// The wrap-up banner (settle in only).
     private(set) var wrapUpOffered = false
-    /// The next question, offered after a quiet moment (settle in only).
-    private(set) var nextPrompt: OpeningPrompt?
     /// The fixed words shown once after a disclosure.
     private(set) var disclosure: String?
     /// True while the interviewer loop runs: the Quiet control shows only then.
@@ -55,26 +53,40 @@ final class SessionViewModel: Identifiable {
     private var observation: Task<Void, Never>?
     private var cardObservation: Task<Void, Never>?
     private var ticker: Task<Void, Never>?
-    private var quietTimer: Task<Void, Never>?
     private var interviewerObservation: Task<Void, Never>?
-    private var segmentsSeen = 0
-    private var declinedOffers = 0
 
-    init(deps: Dependencies, kind: SessionKind = .quick, subject: SessionSubject? = nil, photo: Photo? = nil) {
+    init(deps: Dependencies, kind: SessionKind, subject: SessionSubject?, photo: Photo?, draft: StoryDraft) {
         self.deps = deps
         self.subject = subject
         self.photo = photo
         self.kind = kind
         flow = CardFlow(deps: deps)
-        let opening = deps.opening(photo: photo?.id, subject: subject)
+        self.draft = draft
         let arc = SessionArc(kind: kind, config: deps.arcConfig, startedAt: .now)
-        self.opening = opening
+        opening = draft.opening
         self.arc = arc
-        snapshot = SessionSnapshot(opening: opening.main.text, stage: arc.stage)
+        snapshot = SessionSnapshot(opening: draft.opening?.modelText ?? "", stage: arc.stage)
     }
 
-    var prompt: String { opening.main.text }
-    var alternates: [String] { opening.alternates.map(\.text) }
+    var prompt: String { draft.opening?.text ?? "Start wherever you like." }
+
+    /// On-screen help after the first write cannot change the recorded opening or trigger speech.
+    func anotherQuestion() {
+        draft.anotherQuestion()
+        stopSpokenOpening()
+    }
+
+    func useOwnStory() {
+        draft.useOwnStory()
+        stopSpokenOpening()
+    }
+
+    private func stopSpokenOpening() {
+        guard let recorder, let id = state.speakingTurn,
+              state.turns.contains(where: { $0.id == id && $0.kind == .opening }) else { return }
+        Task { await recorder.interruptTurn(ifPlaying: id) }
+    }
+
     var kindText: String {
         if photo != nil { return "a story about a photo" }
         return kind == .quick ? "a quick story" : "settling in"
@@ -87,15 +99,6 @@ final class SessionViewModel: Identifiable {
     var heavy: Bool { arc.heavy }
     var presentDanger: Bool { arc.presentDanger }
     var crisisLine: CrisisLine { FixedResponses.crisisLine() }
-
-    /// Tapping an alternate makes it the question; the old main becomes an alternate.
-    func swapIn(alternate index: Int) {
-        guard opening.alternates.indices.contains(index) else { return }
-        let chosen = opening.alternates.remove(at: index)
-        opening.alternates.insert(opening.main, at: index)
-        opening.main = chosen
-        if let id = state.sessionID, state.startedAt != nil { try? deps.promptLog.record(promptID: chosen.logID, session: id) }
-    }
 
     var startedAt: Date { state.startedAt ?? .now }
     var recordingLabel: String {
@@ -186,7 +189,7 @@ final class SessionViewModel: Identifiable {
             captureStart = .now
             arc = SessionArc(kind: kind, config: deps.arcConfig, startedAt: startedAt)
             persistLog()
-            try? deps.promptLog.record(promptID: opening.main.logID, session: sessionID)
+            if let opening { try? deps.promptLog.record(promptID: opening.id, session: sessionID) }
             ticker = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(1))
@@ -224,7 +227,9 @@ final class SessionViewModel: Identifiable {
             for await state in loop.states { self?.isQuiet = state.isQuiet }
         }
         interviewerRuns = true
-        interviewer?.yield(.captureStarted(opening: prompt))
+        if let opening, draft.opening == opening {
+            interviewer?.yield(.captureStarted(opening: opening.text))
+        }
     }
 
     /// Finish: stops capture, writes the row, returns at once. Sorting carries on behind the landing.
@@ -233,7 +238,6 @@ final class SessionViewModel: Identifiable {
         isStopping = true
         if captureStart != nil { apply(arc.apply(.finish, now: .now)) }
         ticker?.cancel()
-        quietTimer?.cancel()
         interviewerObservation?.cancel()
         interviewerRuns = false
         do { try await recorder.stop(cancelIfEmpty: cancelIfEmpty) }
@@ -286,21 +290,6 @@ final class SessionViewModel: Identifiable {
 
     func dismissDisclosure() { disclosure = nil }
 
-    /// "If you like: …" taken: it becomes the question on screen.
-    func takeNextPrompt() {
-        guard let nextPrompt else { return }
-        opening.alternates.removeAll { $0.logID == nextPrompt.logID }
-        opening.alternates.insert(opening.main, at: 0)
-        opening.alternates = Array(opening.alternates.prefix(3))
-        opening.main = nextPrompt
-        self.nextPrompt = nil
-    }
-
-    func declineNextPrompt() {
-        nextPrompt = nil
-        declinedOffers += 1
-    }
-
     // MARK: - Cards
 
     /// Every memory action first closes the open kept card, as if "Done" was tapped (CardFlow).
@@ -343,7 +332,6 @@ final class SessionViewModel: Identifiable {
             wrapUpOffered = true
         case .showDisclosureCard:
             disclosure = (try? FixedResponses.disclosure()) ?? ""
-            nextPrompt = nil
         case .land:
             if !isStopping { Task { await finish() } }
         case nil:
@@ -358,32 +346,13 @@ final class SessionViewModel: Identifiable {
         Task { try? await recorder.record(stageLog: json) }
     }
 
-    /// Settling in: after a story lands and the room stays quiet, offer the next question.
-    private func offerNextPromptAfterQuiet() {
-        quietTimer?.cancel()
-        guard kind == .settleIn, !arc.heavy, nextPrompt == nil, !isStopping else { return }
-        let wait = deps.arcConfig.nextPromptAfterQuiet
-        quietTimer = Task { [weak self] in
-            try? await Task.sleep(for: wait)
-            guard !Task.isCancelled else { return }
-            self?.offerNextPrompt()
-        }
-    }
-
-    private func offerNextPrompt() {
-        guard kind == .settleIn, !arc.heavy, !state.isSpeaking, nextPrompt == nil, !isStopping else { return }
-        // No subject on purpose: the page the session started from shapes only its opening question.
-        let next = deps.opening().main
-        guard next != opening.main else { return }
-        nextPrompt = next
-        if let id = state.sessionID { try? deps.promptLog.record(promptID: next.logID, session: id) }
-    }
-
     // MARK: - Events
 
     private func apply(_ s: RecorderState) {
-        let wasSpeaking = state.isSpeaking
+        let previousTurn = state.speakingTurn
         state = s
+        // A slow voice may begin the old question just after it was skipped.
+        if s.speakingTurn != previousTurn, draft.opening != opening { stopSpokenOpening() }
         if s.capturePhase == .failed, s.error != nil, !isStopping {
             Task { await finish() }
         }
@@ -395,12 +364,8 @@ final class SessionViewModel: Identifiable {
             interviewerRuns = false
         }
         startWhenReady()
-        if s.isSpeaking, !wasSpeaking { quietTimer?.cancel() }
-        if s.segments.count > segmentsSeen {
-            segmentsSeen = s.segments.count
-            offerNextPromptAfterQuiet()
-        }
     }
+
     private func apply(_ status: TranscriberAvailability) { transcriberStatus = status }
 
     private func apply(_ event: ExtractionEvent) {

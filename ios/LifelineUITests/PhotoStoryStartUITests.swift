@@ -121,7 +121,7 @@ final class PhotoStoryStartUITests: XCTestCase {
         XCTAssertFalse(app.alerts.firstMatch.exists, "no confirmation appears")
         let opening = app.staticTexts["session.prompt"]
         XCTAssertTrue(opening.waitForExistence(timeout: 5))
-        XCTAssertEqual(opening.label, "Tell me about this one.")
+        XCTAssertEqual(opening.label, "What was happening just outside the frame?")
     }
 
     @MainActor

@@ -71,6 +71,8 @@ struct RecordBar: View {
 
     private var moreMenu: some View {
         Menu {
+            Button("Give me a question", systemImage: "questionmark.bubble") { home.giveMeAQuestion() }
+                .accessibilityIdentifier("home.question")
             Button("Settle in", systemImage: "leaf") { Task { await home.startSession(kind: .settleIn) } }
                 .accessibilityIdentifier("home.settleIn")
             Button("Tell a story about a photo", systemImage: "photo") { home.tellAboutAPhoto() }
@@ -82,7 +84,7 @@ struct RecordBar: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        // A menu that opens upward from the bar lists its items bottom-up by default; fixed keeps "Settle in" first.
+        // Keep the same order when the menu opens upward.
         .menuOrder(.fixed)
         .padding(.trailing, 4)
         .accessibilityLabel("More ways to start")

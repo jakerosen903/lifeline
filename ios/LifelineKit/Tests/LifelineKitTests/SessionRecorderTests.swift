@@ -414,6 +414,30 @@ private func waitUntil(_ cond: @escaping () async -> Bool, timeoutMs: Int = 2_00
     #expect(await rec.speak(TurnDraft(kind: .disclosure, source: .fixed, text: "Invented words.")) == false, "the session ended")
 }
 
+@Test func skippingAnOpeningNeverCutsTheFollowingTurn() async throws {
+    let db = try AppDatabase.inMemory()
+    let voice = FakeVoiceSession()
+    let recorder = makeRecorder(voice: voice, repo: SessionRepository(db), db: db)
+    _ = try await recorder.start()
+    await voice.emit(.firstWrite(throughMs: 100))
+    await voice.emit(.transcriptionReady)
+    await waitUntil { await recorder.state.canSpeak }
+    _ = await recorder.speak(TurnDraft(kind: .opening, source: .fixed, text: "What happened next?"))
+    let opening = try #require(await voice.said.first)
+    await voice.emit(.turnStarted(opening.id, atMs: 100))
+    await waitUntil { await recorder.state.speakingTurn == opening.id }
+    await recorder.interruptTurn(ifPlaying: opening.id)
+    #expect(await voice.interruptCalls == 1)
+    await voice.emit(.turnEnded(opening.id, atMs: 200, interrupted: true))
+    _ = await recorder.speak(TurnDraft(kind: .disclosure, source: .fixed, text: "Take your time."))
+    let reply = try #require(await voice.said.last)
+    await voice.emit(.turnStarted(reply.id, atMs: 300))
+    await waitUntil { await recorder.state.speakingTurn == reply.id }
+    await recorder.interruptTurn(ifPlaying: opening.id)
+    #expect(await voice.interruptCalls == 1, "a delayed skip leaves the new turn playing")
+    try await recorder.stop()
+}
+
 @Test func interruptTurnCutsThePlayingTurnOnlyWhileTheSessionRuns() async throws {
     let db = try AppDatabase.inMemory(); let repo = SessionRepository(db); let voice = FakeVoiceSession()
     let rec = makeRecorder(voice: voice, repo: repo, db: db)

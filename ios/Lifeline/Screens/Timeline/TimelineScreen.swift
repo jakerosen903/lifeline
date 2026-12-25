@@ -200,6 +200,10 @@ struct TimelineScreen: View {
                 }
                 .accessibilityIdentifier("timeline.latestRecording")
             }
+            Button("Give me a question", systemImage: "questionmark.bubble") {
+                viewModel.home.giveMeAQuestion()
+            }
+            .accessibilityIdentifier("timeline.questionPreview")
             if viewModel.deps.allowsProcessing || viewModel.memoryCount > 0 {
                 Text(viewModel.summary).font(.subheadline).foregroundStyle(Theme.secondaryText)
                     .listRowBackground(Color.clear)
@@ -293,7 +297,7 @@ struct TimelineScreen: View {
     @ViewBuilder private var footer: some View {
         if latestRecording == nil && viewModel.memoryCount == 0 && viewModel.waiting.isEmpty {
             ContentUnavailableView("Your story so far", systemImage: "book.closed",
-                                   description: Text("Tap “Tell a story” and tell me about the house you grew up in."))
+                                   description: Text("Tap “Tell a story” to record something you remember."))
                 .listRowBackground(Color.clear)
         }
         // A start error shows on the record bar instead, under the same identifier.

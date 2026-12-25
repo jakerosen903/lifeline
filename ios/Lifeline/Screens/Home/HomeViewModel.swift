@@ -38,7 +38,10 @@ final class HomeViewModel {
     private(set) var error: String?
     /// The last Start failed (microphone or audio). Shown on the record bar; cleared by the next Start
     /// and when the page on screen changes.
-    private(set) var startError: StartError?
+    private(set) var startError: StartError? {
+        didSet { if startError == nil { retryDraft = nil } }
+    }
+    private var retryDraft: StoryDraft?
     /// Why the last Start failed. A refused microphone is told apart so the bar can offer Settings.
     enum StartError: Equatable {
         case microphoneDenied
@@ -103,6 +106,33 @@ final class HomeViewModel {
     }
 
     private var isStarting = false
+    var questionPreview: StoryDraft?
+    private var queuedStory: StoryDraft?
+
+    func giveMeAQuestion() {
+        guard !isStarting, presented == nil, questionPreview == nil, photoStart == nil else { return }
+        startError = nil
+        questionPreview = deps.storyDraft(topic: StoryTopic(subject: context), showQuestion: true)
+    }
+
+    func recordStory(_ draft: StoryDraft) {
+        guard questionPreview?.id == draft.id else { return }
+        queuedStory = draft
+        questionPreview = nil
+    }
+
+    /// A swipe or Cancel leaves no queued story and never asks for microphone access.
+    func questionPreviewClosed() {
+        guard let draft = queuedStory else { return }
+        queuedStory = nil
+        Task { await beginPreview(draft) }
+    }
+
+    private func beginPreview(_ draft: StoryDraft) async {
+        let subject: SessionSubject?
+        if case .subject(let page) = draft.topic { subject = page } else { subject = nil }
+        await begin(kind: .quick, subject: subject, photo: nil, draft: draft)
+    }
 
     /// Asks for the microphone, activates audio, presents the session screen, then starts the
     /// recorder inside it so the owner sees the speech-model download and any start error.
@@ -118,7 +148,7 @@ final class HomeViewModel {
         await begin(kind: .quick, subject: nil, photo: photo)
     }
 
-    private func begin(kind: SessionKind, subject: SessionSubject?, photo: Photo?) async {
+    private func begin(kind: SessionKind, subject: SessionSubject?, photo: Photo?, draft: StoryDraft? = nil) async {
         guard !isStarting, activeSession == nil else { return }
         isStarting = true
         defer { isStarting = false }
@@ -131,10 +161,13 @@ final class HomeViewModel {
             SegmentPlayer.stopActivePlayback()
             try deps.activateAudio()
         } catch {
+            retryDraft = draft
             startError = .audio(error.localizedDescription)
             return
         }
-        let vm = SessionViewModel(deps: deps, kind: kind, subject: subject, photo: photo)
+        let story = draft ?? deps.storyDraft(topic: StoryTopic(photo: photo?.id, subject: subject),
+                                            showQuestion: subject != nil || photo != nil || kind == .settleIn)
+        let vm = SessionViewModel(deps: deps, kind: kind, subject: subject, photo: photo, draft: story)
         presented = .session(vm)
         await vm.start()
     }
@@ -222,7 +255,13 @@ final class HomeViewModel {
 
     /// The bar's action for a start error: Settings when the microphone is refused, otherwise try again.
     func startErrorTapped() async {
-        if startError == .microphoneDenied { deps.openSettings() } else { await startSession(kind: .quick) }
+        if startError == .microphoneDenied {
+            deps.openSettings()
+        } else if let retryDraft {
+            await beginPreview(retryDraft)
+        } else {
+            await startSession(kind: .quick)
+        }
     }
 
     /// The person moved to another tab: an old start error no longer belongs on the bar.

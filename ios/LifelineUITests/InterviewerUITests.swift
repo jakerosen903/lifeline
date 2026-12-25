@@ -48,7 +48,8 @@ final class InterviewerUITests: XCTestCase {
     @MainActor
     func testTheOpeningIsStoredButNotRepeatedOnTheListenView() {
         let app = launchToTimeline(arguments: ["-uiTesting-speaks"])
-        app.startSession(review: false)
+        app.previewQuestion()
+        app.recordPreview()
         let prompt = app.staticTexts["session.prompt"]
         XCTAssertTrue(prompt.waitForExistence(timeout: 5))
         let opening = prompt.label

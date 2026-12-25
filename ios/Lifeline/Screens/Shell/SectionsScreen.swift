@@ -53,6 +53,10 @@ struct SectionsScreen: View {
             .onChange(of: home.presented == nil, initial: true) { _, uncovered in if uncovered { model.notice.present() } }
             // Pages name the bar's subject as they appear and clear it as they leave (see `sessionContext`).
             .environment(home)
+            .sheet(item: Binding(get: { home.questionPreview }, set: { home.questionPreview = $0 }),
+                   onDismiss: home.questionPreviewClosed) { draft in
+                StoryQuestionSheet(home: home, draft: draft)
+            }
             .sheet(item: Binding(get: { home.photoStart }, set: { home.photoStart = $0 }), onDismiss: home.photoStartClosed) { start in
                 PhotoStoryStartSheet(viewModel: start, pickPhotoPath: deps.pickPhotoPath)
             }

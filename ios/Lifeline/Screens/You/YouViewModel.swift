@@ -122,7 +122,7 @@ final class YouViewModel {
 
     /// What a story told from You is about: the owner, as "yourself".
     var ownerSubject: SessionSubject? {
-        portrait?.owner.map { SessionSubject(entityID: $0.id, title: $0.title, isOwner: true, excludedFromAI: $0.excludedFromAI) }
+        portrait?.owner.map { SessionSubject(entityID: $0.id, type: .person, title: $0.title, isOwner: true, excludedFromAI: $0.excludedFromAI) }
     }
 
     /// A goal's "said in October": the session's start, which the app knows.

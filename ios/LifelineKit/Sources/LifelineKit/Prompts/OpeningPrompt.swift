@@ -1,80 +1,88 @@
 import Foundation
 
-/// What a session opens with: a question from the owner's own open threads, or a scene prompt.
-public enum OpeningPrompt: Equatable, Sendable {
-    case curiosity(CuriosityItem, text: String)
-    case scene(ScenePrompt)
-    /// A session about a page: it asks about the subject and nothing else.
-    case subject(SessionSubject, text: String)
-    /// A session about one photo: it asks about that photo and nothing else.
-    case photo(PhotoID, text: String)
-
-    public var text: String {
-        switch self {
-        case .curiosity(_, let text): text
-        case .scene(let prompt): prompt.text
-        case .subject(_, let text): text
-        case .photo(_, let text): text
-        }
-    }
-
-    /// What the prompt log records.
-    public var logID: String {
-        switch self {
-        case .curiosity(let item, _): "curiosity:\(item.id.rawValue)"
-        case .scene(let prompt): prompt.id
-        case .subject(let subject, _): "subject:\(subject.entityID.rawValue)"
-        case .photo: "photo"
-        }
-    }
+/// The question the user selected, frozen before microphone setup.
+public struct OpeningPrompt: Equatable, Sendable {
+    public let id: String
+    public let text: String
+    public let move: String
+    public let modelText: String
 }
 
-public struct Opening: Equatable, Sendable {
-    public var main: OpeningPrompt
-    public var alternates: [OpeningPrompt]
+/// One starting point per draft. There is no entry point for memory titles or unresolved dates.
+public enum StoryTopic: Equatable, Sendable {
+    case scene
+    case subject(SessionSubject)
+    case photo(PhotoID)
 
-    public init(main: OpeningPrompt, alternates: [OpeningPrompt]) { self.main = main; self.alternates = alternates }
-}
-
-/// A photo or a page is an explicit topic choice. General sessions and
-/// quiet follow-ups rotate through authored scenes. Relative date clues
-/// and memory titles are never interview questions.
-public enum OpeningChooser {
-    public static let photoOpeningText = "Tell me about this one."
-
-    public static func choose(photo: PhotoID? = nil, subject: SessionSubject? = nil, curiosity: [CuriosityItem], bank: [ScenePrompt], lastUsed: [String: Date],
-                              alternateCount: Int = 3) -> Opening {
-        let scenes = orderedScenes(bank, lastUsed: lastUsed)
-        if let photo {
-            return Opening(main: .photo(photo, text: photoOpeningText), alternates: scenes.prefix(alternateCount).map(OpeningPrompt.scene))
-        }
-        // A subject with no name the model may hear (PB10) gets the plain tab opening, as one kept from the AI does.
-        if let subject, !subject.excludedFromAI, let subjectOpening = subject.openingText {
-            let main = curiosity
-                .filter {
-                    $0.status == .open && $0.kind.isEntityQuestion && $0.entityID == subject.entityID
-                        && $0.text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
-                }
-                .min { a, b in a.payoffCount != b.payoffCount ? a.payoffCount > b.payoffCount : a.text < b.text }
-                .map { OpeningPrompt.curiosity($0, text: $0.text.trimmingCharacters(in: .whitespacesAndNewlines)) }
-                ?? .subject(subject, text: subjectOpening)
-            return Opening(main: main, alternates: scenes.prefix(alternateCount).map(OpeningPrompt.scene))
-        }
-        guard let first = scenes.first else {
-            return Opening(main: .scene(ScenePrompt(id: "house", text: "Tell me about the house you grew up in.")), alternates: [])
-        }
-        return Opening(main: .scene(first), alternates: scenes.dropFirst().prefix(alternateCount).map(OpeningPrompt.scene))
+    public init(photo: PhotoID? = nil, subject: SessionSubject? = nil) {
+        if let photo { self = .photo(photo) }
+        else if let subject { self = .subject(subject) }
+        else { self = .scene }
     }
 
-    /// Never used first, in bank order; then by oldest use.
-    static func orderedScenes(_ bank: [ScenePrompt], lastUsed: [String: Date]) -> [ScenePrompt] {
-        bank.enumerated().sorted { a, b in
-            switch (lastUsed[a.element.id], lastUsed[b.element.id]) {
-            case (nil, nil): return a.offset < b.offset
-            case (nil, _?): return true
-            case (_?, nil): return false
-            case (let x?, let y?): return x != y ? x < y : a.offset < b.offset
+    var scope: QuestionScope {
+        switch self {
+        case .scene: .scene
+        case .photo: .photo
+        case .subject(let subject):
+            switch subject.type {
+            case .person: subject.isOwner ? .scene : .person
+            case .place: .place
+            case .thing: .thing
+            case .idea: .idea
             }
-        }.map(\.element)
+        }
+    }
+
+    fileprivate func opening(for question: StoryQuestion) -> OpeningPrompt {
+        let name: String?
+        let modelText: String
+        if case .subject(let subject) = self {
+            name = subject.excludedFromAI ? nil : subject.modelTitle
+            modelText = ""
+        } else {
+            name = nil
+            modelText = question.text
+        }
+        return OpeningPrompt(id: question.id, text: question.rendered(name: name), move: question.move, modelText: modelText)
+    }
+}
+
+/// Browsing is entirely in memory. Discarding a draft leaves no history.
+public struct StoryDraft: Identifiable, Sendable {
+    public let id = UUID()
+    public let topic: StoryTopic
+    public private(set) var opening: OpeningPrompt?
+    private var remaining: [StoryQuestion]
+    private let lastUsed: [String: Date]
+
+    public init(topic: StoryTopic, bank: [StoryQuestion], lastUsed: [String: Date],
+                muted: Set<String>, showQuestion: Bool) {
+        self.topic = topic
+        self.lastUsed = lastUsed
+        remaining = bank.filter { $0.scope == topic.scope && !muted.contains($0.id) }
+        if showQuestion { anotherQuestion() }
+    }
+
+    public var hasAnother: Bool { !remaining.isEmpty }
+
+    public mutating func useOwnStory() { opening = nil }
+
+    public mutating func anotherQuestion() {
+        // Never used first, then oldest use. This puts everything used in the last
+        // seven days behind every fresh question, even when all but one are recent.
+        // min keeps file order for ties, with a different angle preferred on equal use.
+        let previous = opening?.move
+        guard let index = remaining.indices.min(by: { a, b in
+            let lhs = remaining[a], rhs = remaining[b]
+            let left = lastUsed[lhs.id] ?? .distantPast
+            let right = lastUsed[rhs.id] ?? .distantPast
+            if left != right { return left < right }
+            return lhs.move != previous && rhs.move == previous
+        }) else {
+            opening = nil
+            return
+        }
+        opening = topic.opening(for: remaining.remove(at: index))
     }
 }

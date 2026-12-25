@@ -463,6 +463,12 @@ enum Migrations {
                 t.primaryKey(["kind", "file_name"])
             }
         }
+        // A muted template applies across stories, even if the user never records one.
+        m.registerMigration("v19") { db in
+            try db.create(table: "prompt_mute") { t in
+                t.primaryKey("prompt_id", .text)
+            }
+        }
         return m
     }
 }

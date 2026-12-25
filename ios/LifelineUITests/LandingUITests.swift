@@ -46,7 +46,10 @@ final class LandingUITests: XCTestCase {
         app.startSession(review: false)
         let prompt = app.staticTexts["session.prompt"]
         XCTAssertTrue(prompt.waitForExistence(timeout: 10))
-        XCTAssertEqual(prompt.label, "What’s a meal you can still taste when you think about it?")
+        XCTAssertEqual(prompt.label, "Start wherever you like.")
+        XCTAssertTrue(app.buttons["question.another"].waitForExistence(timeout: 5))
+        app.buttons["question.another"].tap()
+        XCTAssertEqual(prompt.label, "When dinner was over, who stayed at the table?")
         app.finishSession()
     }
 
@@ -98,16 +101,16 @@ final class LandingUITests: XCTestCase {
     }
 
     @MainActor
-    func testSettleInOffersTheNextQuestionAfterQuiet() {
+    func testSettleInLeavesTheQuestionAloneAfterQuiet() {
         let app = launchToTimeline()
         app.startSettleIn()
         XCTAssertTrue(app.buttons["session.finish"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["session.kind"].label, "You chose settling in")
-        let offer = app.any("session.nextPrompt")
-        XCTAssertTrue(offer.waitForExistence(timeout: 15), "after a story and a quiet moment the next question is offered")
-        XCTAssertNotEqual(app.staticTexts["session.nextPromptText"].label, app.staticTexts["session.prompt"].label)
-        app.buttons["session.nextPromptLater"].tap()
-        XCTAssertFalse(offer.waitForExistence(timeout: 1))
+        let prompt = app.staticTexts["session.prompt"]
+        let first = prompt.label
+        XCTAssertTrue(app.any("session.wrapUp").waitForExistence(timeout: 14))
+        XCTAssertFalse(app.any("session.nextPrompt").exists)
+        XCTAssertEqual(prompt.label, first)
         app.finishSession()
     }
 
