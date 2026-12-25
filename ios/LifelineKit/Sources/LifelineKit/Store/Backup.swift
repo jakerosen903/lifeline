@@ -268,11 +268,7 @@ public enum Backup {
                 try fm.createDirectory(at: folder, withIntermediateDirectories: true)
                 try AudioLocation.applyBackupExclusion(to: folder)
             }
-            guard fm.fileExists(atPath: staging.appending(path: databaseName).path) else { throw Error.incomplete }
-            let inventory = try BackupValidation.inspect(database: staging.appending(path: databaseName), media: staging, manifest: manifest)
-            guard inventory.isComplete else {
-                throw IncompleteMedia(unreadableAudio: inventory.unreadableAudio, unreadablePhotos: inventory.unreadablePhotos)
-            }
+            try validateStagedArchive(staging, manifest: manifest)
             try? fm.removeItem(at: staging.appending(path: manifestName))
 
             // Dated to the second and never overwritten: a second restore the same day keeps the first copy.
@@ -287,6 +283,15 @@ public enum Backup {
         // The marker is written last: it exists only when the stage is complete and checked.
         try JSONEncoder.manifest.encode(manifest).write(to: marker, options: .atomic)
         return PendingRestore(manifest: manifest, safetyCopy: safety)
+    }
+
+    private static func validateStagedArchive(_ staging: URL, manifest: BackupManifest) throws {
+        let database = staging.appending(path: databaseName)
+        guard FileManager.default.fileExists(atPath: database.path) else { throw Error.incomplete }
+        let inventory = try BackupValidation.inspect(database: database, media: staging, manifest: manifest)
+        guard inventory.isComplete else {
+            throw IncompleteMedia(unreadableAudio: inventory.unreadableAudio, unreadablePhotos: inventory.unreadablePhotos)
+        }
     }
 
     /// Restore only files in Lifeline's archive layout. Validate and extract the same entries.
@@ -321,16 +326,23 @@ public enum Backup {
         let staging = root.appending(path: stagingName, directoryHint: .isDirectory)
         let current = AudioLocation.rootDirectory(under: root)
         let replaced = root.appending(path: replacedName, directoryHint: .isDirectory)
-        let stageReady = fm.fileExists(atPath: staging.appending(path: databaseName).path)
         guard fm.fileExists(atPath: marker.path) else {
             // No restore pending: a leftover stage is noise; a leftover moved-aside archive is data.
             try? fm.removeItem(at: staging)
             preserveAll(under: root, safetyCopyDirectory: safetyCopyDirectory)
             return false
         }
-        guard stageReady else {
-            try? fm.removeItem(at: staging)
+        do {
+            // An older build may have staged this copy without checking media.
+            // Even a checked file can go missing between staging and launch.
+            let manifest = try JSONDecoder.manifest.decode(BackupManifest.self, from: Data(contentsOf: marker))
+            try validateStagedArchive(staging, manifest: manifest)
+        } catch {
+            // If a crash already moved the original aside, avoid opening an
+            // empty library or removing the only surviving copy.
+            guard fm.fileExists(atPath: current.appending(path: databaseName).path) else { throw error }
             try? fm.removeItem(at: marker)
+            try? fm.removeItem(at: staging)
             preserveAll(under: root, safetyCopyDirectory: safetyCopyDirectory)
             return false
         }
