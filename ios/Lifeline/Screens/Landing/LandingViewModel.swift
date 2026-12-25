@@ -31,7 +31,7 @@ final class LandingViewModel: Identifiable {
     private(set) var error: String?
     /// Set when the person chose; the screen closes. `true` means "Tell another".
     private(set) var finished: Bool?
-    var confirmingDelete = false
+    private(set) var canDelete = false
     let player = SegmentPlayer()
     let deps: Dependencies
     /// The photo card of a photo session; it has no card for any other. Refreshed with the rows, on the same tick.
@@ -59,16 +59,16 @@ final class LandingViewModel: Identifiable {
     var crisisLine: CrisisLine? { presentDanger ? FixedResponses.crisisLine() : nil }
     var moreText: String? { more > 0 ? "and \(more) more in Sessions" : nil }
 
-    /// "…This cannot be undone." and, when the session was the photo's last home, "Its photo goes too."
-    var deleteMessage: String {
-        ["The audio, the words and the \(rows.count + more) moments from today go. This cannot be undone.",
-         PhotoStory.deleteSentence(card: photoCard.card)].compactMap { $0 }.joined(separator: " ")
-    }
-
     func refresh() {
         do {
             let store = deps.extractionStore
-            session = try store.sessions.fetch(session.id) ?? session
+            guard let current = try store.sessions.fetch(session.id) else {
+                canDelete = false
+                stop()
+                return
+            }
+            session = current
+            canDelete = current.endedAt != nil
             let segments = try store.sessions.segments(in: session.id)
             hasTranscript = !segments.isEmpty
             // A telling merged into an older memory is a kept moment of this session too (M4.1).
@@ -92,6 +92,7 @@ final class LandingViewModel: Identifiable {
             error = nil
             if pending > 0 { startPolling() } else { poll?.cancel() }
         } catch {
+            canDelete = false
             self.error = error.localizedDescription
         }
     }
@@ -170,25 +171,14 @@ final class LandingViewModel: Identifiable {
 
     func tellAnother() { land(tellAnother: true) }
 
-    func hideToday() {
-        do { try deps.actions.hideSession(session.id) } catch { self.error = "Could not hide today: \(error.localizedDescription)"; return }
+    func hideRecording() {
+        do { try deps.actions.hideSession(session.id) } catch { self.error = "Could not hide this recording: \(error.localizedDescription)"; return }
         land(tellAnother: false)
     }
 
-    /// After the confirmation. The worker drops its pending work first, then the file and rows go.
-    func deleteToday() async {
-        player.stop()
-        await deps.worker?.cancel(session: session.id)
-        do {
-            try deps.actions.deleteSession(session.id, audioURL: try deps.audioURL(for: session))
-            // The dialog may have said "Its photo goes too.": the session's row is gone now, so the library's sweep takes the photo.
-            // A failed sweep is not a failed delete; the next launch sweeps again.
-            do { try await deps.photos.sweep() } catch { print("[photos] sweep after a delete failed: \(error)") }
-        } catch {
-            self.error = "Could not delete today's recording: \(error.localizedDescription)"
-            return
-        }
-        poll?.cancel()
+    /// Close Finish even if the deletion came from Review. There is no longer a row to mark landed.
+    func recordingDeleted() {
+        stop()
         finished = false
     }
 

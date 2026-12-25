@@ -137,12 +137,16 @@ public actor PhotoLibrary {
     @discardableResult
     public static func sweep(root: URL, photos: PhotoRepository) throws -> Swept {
         let directory = try PhotoLocation.directory(under: root)
+        let expected = PhotoLocation.path(under: root.resolvingSymlinksInPath())
+        guard directory.resolvingSymlinksInPath().standardizedFileURL.path == expected.standardizedFileURL.path
+        else { throw CocoaError(.fileReadNoPermission) }
         let orphans = try photos.deleteUnlinked()
+        // Enumerate the directory once. A removed row's spelling may still name a surviving
+        // photo on a case-insensitive volume. A stored path must never direct this sweep.
+        let known = Set(try photos.fileNames().map { $0.lowercased() })
         var files = 0
-        for orphan in orphans where deleteIfPresent(directory.appending(path: orphan.fileName)) { files += 1 }
-        let known = try photos.fileNames()
         for name in try FileManager.default.contentsOfDirectory(atPath: directory.path)
-        where (name.hasSuffix(".jpg") || name.hasSuffix(".partial")) && !known.contains(name) {
+        where (name.hasSuffix(".jpg") || name.hasSuffix(".partial")) && !known.contains(name.lowercased()) {
             if deleteIfPresent(directory.appending(path: name)) { files += 1 }
         }
         return Swept(rows: orphans.count, files: files)
@@ -152,7 +156,7 @@ public actor PhotoLibrary {
 
     /// True when a file was there and is now gone.
     private static func deleteIfPresent(_ file: URL) -> Bool {
-        guard FileManager.default.fileExists(atPath: file.path) else { return false }
+        guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return false }
         return (try? FileManager.default.removeItem(at: file)) != nil
     }
 }

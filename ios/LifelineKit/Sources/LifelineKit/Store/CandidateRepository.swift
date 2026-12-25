@@ -46,6 +46,10 @@ public struct CandidateRepository: Sendable {
                           extending continuations: [Continuation] = []) throws -> Set<CandidateID> {
         do {
             return try db.writer.write { db in
+                // A reply can arrive after deletion, even with no new candidates. Check before
+                // touching any earlier card, under the same write lock as the insertions.
+                guard let current = try Segment.fetchOne(db, key: segment.rawValue),
+                      current.status != .localOnly else { throw Error.statusChanged }
                 for candidate in candidates { try candidate.insert(db) }
                 try db.execute(sql: "update segment set status = ? where id = ?", arguments: [SegmentStatus.extracted.rawValue, segment.rawValue])
                 var grown: Set<CandidateID> = []

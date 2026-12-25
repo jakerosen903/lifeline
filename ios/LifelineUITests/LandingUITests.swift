@@ -236,15 +236,88 @@ final class LandingUITests: XCTestCase {
     func testDeleteTodayAsksThenRemovesEverything() {
         let app = launchToTimeline()
         recordToLanding(app)
+        XCTAssertTrue(app.scrollIntoView(app.buttons["landing.delete"]))
         app.buttons["landing.delete"].tap()
-        let confirm = app.buttons["Delete the recording and everything from it"].firstMatch
+        let confirm = app.buttons["recording.delete.confirm"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "it asks first")
+        let summary = app.staticTexts["recording.delete.summary"].label
+        XCTAssertTrue(summary.contains("transcript section") && summary.contains("1 memory"), summary)
+        XCTAssertFalse(app.staticTexts["recording.delete.survivors"].exists)
+        XCTAssertTrue(app.scrollIntoView(confirm))
         confirm.tap()
         XCTAssertTrue(app.waitHittable(app.buttons["home.start"], timeout: 10))
         XCTAssertFalse(app.buttons["timeline.memory"].firstMatch.waitForExistence(timeout: 2))
         XCTAssertFalse(app.any("timeline.waiting").exists)
         app.openSessions()
         XCTAssertTrue(app.staticTexts["No sessions yet"].waitForExistence(timeout: 5), "the recording is gone")
+    }
+
+    @MainActor
+    func testDeleteRecordingFromSessionsCanCancelThenDelete() {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "lifeline-delete-\(UUID().uuidString)").path
+        let arguments = ["-uiTesting-db", dir, "-uiTesting-localOnly", "-uiTesting-noTranscript"]
+        let app = launchToTimeline(arguments: arguments)
+        app.startSession(review: false)
+        app.finishSession()
+        app.openSessions()
+        let row = app.buttons["home.sessionRow"].firstMatch
+        XCTAssertTrue(app.waitHittable(row, timeout: 5))
+        row.tap()
+        let play = app.buttons["recording.play"]
+        XCTAssertTrue(app.waitHittable(play, timeout: 5))
+        play.tap()
+        XCTAssertTrue(app.waitForLabel(play, "Pause recording"))
+        let delete = app.buttons["detail.delete"]
+        delete.tap()
+        let confirm = app.buttons["recording.delete.confirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["recording.delete.date"].exists)
+        XCTAssertTrue(app.staticTexts["recording.delete.duration"].label.contains(":"))
+        let warning = app.staticTexts["recording.delete.warning"].label
+        XCTAssertTrue(warning.contains("exported") && warning.contains("clips"), warning)
+        app.buttons["recording.delete.cancel"].tap()
+        XCTAssertTrue(app.waitHittable(play, timeout: 5))
+        XCTAssertEqual(play.label, "Play full recording", "playback stopped, and the recording is still here")
+        delete.tap()
+        XCTAssertTrue(app.waitHittable(confirm, timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["No sessions yet"].waitForExistence(timeout: 10))
+        XCTAssertFalse(row.exists)
+        app.terminate()
+
+        let again = launch(arguments: arguments)
+        again.openSessions()
+        XCTAssertTrue(again.staticTexts["No sessions yet"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testDeletingFromReviewAlsoClosesFinish() {
+        let app = launchToTimeline()
+        recordToLanding(app)
+        app.buttons["landing.done"].tap()
+        app.startSession()
+        let same = app.buttons["card.sameStory"]
+        XCTAssertTrue(same.waitForExistence(timeout: 15))
+        same.tap()
+        XCTAssertTrue(app.staticTexts["card.mergedNotice"].waitForExistence(timeout: 5))
+        app.buttons["session.finish"].tap()
+        let review = app.buttons["landing.review"]
+        XCTAssertTrue(review.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.scrollIntoView(review))
+        review.tap()
+        let delete = app.buttons["detail.delete"]
+        XCTAssertTrue(app.waitHittable(delete, timeout: 5))
+        delete.tap()
+        let survivors = app.staticTexts["recording.delete.survivors"]
+        XCTAssertTrue(survivors.waitForExistence(timeout: 5))
+        XCTAssertTrue(survivors.label.contains("1 memory"), survivors.label)
+        let confirm = app.buttons["recording.delete.confirm"]
+        XCTAssertTrue(app.scrollIntoView(confirm))
+        confirm.tap()
+        XCTAssertTrue(app.waitHittable(app.buttons["home.start"], timeout: 10))
+        XCTAssertTrue(app.reveal(app.buttons["timeline.memory"].firstMatch), "the first telling stays")
+        app.openSessions()
+        XCTAssertEqual(app.buttons.matching(identifier: "home.sessionRow").count, 1)
     }
 
     // MARK: - Resume and first open

@@ -72,6 +72,7 @@ struct SearchScreen: View {
         }
         // A session started from this tab lands under a cover; when it closes, read what it added.
         .onChange(of: home?.coverClosings) { if isVisible { viewModel.refresh() } }
+        .onReceive(NotificationCenter.default.publisher(for: .recordingDeleted)) { _ in viewModel.refresh() }
     }
 
     /// One kind's results under its heading. A kind with no result shows nothing, not an empty heading.

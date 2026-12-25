@@ -455,6 +455,14 @@ enum Migrations {
                 t.add(column: "transcription_unavailable", .boolean)
             }
         }
+        // Relative names only. A crash after the row deletion must not strand private audio.
+        m.registerMigration("v18") { db in
+            try db.create(table: "recording_cleanup") { t in
+                t.column("kind", .text).notNull()
+                t.column("file_name", .text).notNull()
+                t.primaryKey(["kind", "file_name"])
+            }
+        }
         return m
     }
 }

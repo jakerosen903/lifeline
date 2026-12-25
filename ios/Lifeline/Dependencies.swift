@@ -33,6 +33,7 @@ struct Dependencies {
     var duplicates: DuplicatePass? { processing?.duplicates }
     /// The open database, for a consistent backup copy (M6).
     let database: AppDatabase
+    var recordingDeletion: RecordingDeletion { RecordingDeletion(database: database, root: audioRoot) }
     let extractionStore: ExtractionStore
     let actions: CandidateActions
     let promptLog: PromptLogRepository

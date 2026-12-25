@@ -761,10 +761,12 @@ final class PhotoCardUITests: XCTestCase {
         let delete = second.buttons["landing.delete"]
         XCTAssertTrue(second.scrollIntoView(delete))
         delete.tap()
-        let message = second.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "The audio")).firstMatch
+        let message = second.staticTexts["recording.delete.summary"]
         XCTAssertTrue(message.waitForExistence(timeout: 5), "the dialog has its message")
         XCTAssertTrue(message.label.hasSuffix("This cannot be undone. Its photo goes too."), message.label)
-        second.buttons["Delete the recording and everything from it"].firstMatch.tap()
+        let confirm = second.buttons["recording.delete.confirm"]
+        XCTAssertTrue(second.scrollIntoView(confirm))
+        confirm.tap()
         XCTAssertTrue(second.staticTexts["landing.headline"].waitForNonExistence(timeout: 10), "the delete closes the landing")
         XCTAssertTrue(second.waitHittable(second.buttons["home.start"], timeout: 10), "and the timeline is back")
         second.openSessions()
@@ -776,7 +778,7 @@ final class PhotoCardUITests: XCTestCase {
         let firstDelete = first.buttons["landing.delete"]
         XCTAssertTrue(first.scrollIntoView(firstDelete))
         firstDelete.tap()
-        let firstMessage = first.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "The audio")).firstMatch
+        let firstMessage = first.staticTexts["recording.delete.summary"]
         XCTAssertTrue(firstMessage.waitForExistence(timeout: 5))
         XCTAssertFalse(firstMessage.label.contains("Its photo goes too."), "Maya's page holds that photo: \(firstMessage.label)")
     }

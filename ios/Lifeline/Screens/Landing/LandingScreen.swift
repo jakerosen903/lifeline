@@ -28,7 +28,7 @@ struct LandingScreen: View {
                             .accessibilityIdentifier("landing.guesses")
                     }
                     if !viewModel.rows.isEmpty {
-                        Text(viewModel.isFirst && !viewModel.heavy ? "Here it is, in your voice." : "A few moments from today.")
+                        Text(viewModel.isFirst && !viewModel.heavy ? "Here it is, in your voice." : "A few moments from this recording.")
                             .font(.system(.body, design: .serif)).foregroundStyle(Theme.secondaryText)
                     }
                     if viewModel.stillSorting != nil {
@@ -80,7 +80,7 @@ struct LandingScreen: View {
                 }
             }
             .navigationDestination(isPresented: Binding(get: { reviewing }, set: { reviewing = $0 })) {
-                SessionDetailScreen(session: viewModel.session, deps: viewModel.deps)
+                SessionDetailScreen(session: viewModel.session, deps: viewModel.deps, onDeleted: viewModel.recordingDeleted)
             }
         }
         .interactiveDismissDisabled()
@@ -91,17 +91,12 @@ struct LandingScreen: View {
         .onChange(of: reviewing) { if !reviewing { viewModel.refresh() } }
         .onChange(of: viewModel.finished) { if let another = viewModel.finished { onClose(another) } }
         .onDisappear { viewModel.stop() }
-        .confirmationDialog("Delete today's recording?", isPresented: Binding(get: { viewModel.confirmingDelete }, set: { viewModel.confirmingDelete = $0 }),
-                            titleVisibility: .visible) {
-            Button("Delete the recording and everything from it", role: .destructive) { Task { await viewModel.deleteToday() } }
-                .accessibilityIdentifier("landing.confirmDelete")
-            Button("Keep it", role: .cancel) {}
-        } message: {
-            Text(viewModel.deleteMessage)
-        }
+        .modifier(RecordingDeletionSheet(isPresented: $confirmingDelete, session: viewModel.session,
+                                         deps: viewModel.deps, onDeleted: viewModel.recordingDeleted))
     }
 
     @State private var reviewing = false
+    @State private var confirmingDelete = false
 
     private func momentRow(_ row: LandingRow) -> some View {
         HStack(alignment: .top, spacing: 12) {
@@ -152,13 +147,18 @@ struct LandingScreen: View {
                 .accessibilityIdentifier("landing.review")
             }
             HStack(spacing: 20) {
-                Button("Hide today from the timeline") { viewModel.hideToday() }
+                Button("Hide from the timeline") { viewModel.hideRecording() }
                     .buttonStyle(.borderless)
                     .foregroundStyle(Theme.secondaryText)
                     .accessibilityIdentifier("landing.hide")
-                Button("Delete today's recording…", role: .destructive) { viewModel.confirmingDelete = true }
+                if viewModel.canDelete {
+                    Button("Delete recording…", role: .destructive) {
+                        viewModel.player.stop()
+                        confirmingDelete = true
+                    }
                     .buttonStyle(.borderless)
                     .accessibilityIdentifier("landing.delete")
+                }
             }
             .font(.footnote)
         }

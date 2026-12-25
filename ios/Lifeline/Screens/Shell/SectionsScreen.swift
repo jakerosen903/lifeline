@@ -1,6 +1,10 @@
 import LifelineKit
 import SwiftUI
 
+extension Notification.Name {
+    static let recordingDeleted = Notification.Name("Lifeline.recordingDeleted")
+}
+
 /// The app's root: five tabs, each with its own navigation stack and Search button, and the record bar under them.
 /// The one live session or landing covers every tab.
 struct SectionsScreen: View {
@@ -16,7 +20,22 @@ struct SectionsScreen: View {
                         // Every root has a Search button: a sixth tab would fold You into "More" (ruling R4).
                         NavigationStack { root(of: tab, deps: deps, timeline: timeline, home: home).searchButton(deps: deps) }
                             // The shell's notice, above the record bar on every tab. A page's own slot (You) stacks above it.
-                            .safeAreaInset(edge: .bottom, spacing: 0) { ShellNoticeBar(notice: model.notice) }
+                            .safeAreaInset(edge: .bottom, spacing: 0) {
+                                if model.deletionPending {
+                                    VStack(alignment: .leading) {
+                                        Text("Deletion pending").font(.headline)
+                                        Text("Some files still need to be removed before you can save a new copy.")
+                                            .font(.subheadline)
+                                        Button("Try again") { Task { await model.retryDeletion() } }
+                                            .disabled(model.retryingDeletion)
+                                            .frame(minHeight: 44)
+                                    }
+                                    .padding().background(.regularMaterial)
+                                    .accessibilityIdentifier("recording.deletionPending")
+                                } else {
+                                    ShellNoticeBar(notice: model.notice)
+                                }
+                            }
                     }
                     .accessibilityIdentifier(tab.accessibilityIdentifier)
                 }
@@ -26,6 +45,9 @@ struct SectionsScreen: View {
             .tint(Theme.oliveText)
             .tabBarMinimizeBehavior(.never)
             .onChange(of: tab) { home.tabChanged() }
+            .onReceive(NotificationCenter.default.publisher(for: .recordingDeleted)) { note in
+                model.recordingDeleted(cleanupPending: note.userInfo?["cleanupPending"] as? Bool ?? false)
+            }
             .animation(.default, value: model.notice.text)
             // A landing resumed at launch covers the shell: the notice waits until the person can see it.
             .onChange(of: home.presented == nil, initial: true) { _, uncovered in if uncovered { model.notice.present() } }

@@ -99,15 +99,6 @@ public struct CandidateActions: Sendable {
         }
     }
 
-    /// "Delete today's recording…": the audio file goes first, then every row derived from the
-    /// session. A file already gone is not an error. The caller cancels any sorting worker first.
-    public func deleteSession(_ session: SessionID, audioURL: URL) throws {
-        if FileManager.default.fileExists(atPath: audioURL.path) {
-            try FileManager.default.removeItem(at: audioURL)
-        }
-        try store.sessions.deleteSession(session)
-    }
-
     /// `joinStory: false` is the card's "Not part of it": the memory lands with no story.
     public func acceptMemory(_ candidate: Candidate, joinStory: Bool = true) throws -> AcceptedMemory {
         guard candidate.kind == .memory else { throw Error.wrongKind }

@@ -13,6 +13,7 @@ final class SessionDetailViewModel {
     }
 
     let session: Session
+    private(set) var canDelete = false
     private(set) var segments: [Segment] = []
     /// The person's moments with what the interviewer said between them, in file order.
     private(set) var transcript: [TranscriptItem] = []
@@ -47,6 +48,7 @@ final class SessionDetailViewModel {
     func refresh() {
         photoCard.refresh()
         do {
+            canDelete = try deps.sessions.fetch(session.id)?.endedAt != nil
             segments = try deps.sessions.segments(in: session.id)
             transcript = TranscriptItem.merge(segments: segments, turns: try InterviewerTurnRepository(deps.database).turns(in: session.id))
             // Every telling in this recording counts, including one merged into an older memory.
@@ -71,6 +73,7 @@ final class SessionDetailViewModel {
             waiting = pending + openNames
             dismissed = try candidates.dismissed(in: session.id)
         } catch {
+            canDelete = false
             self.error = error.localizedDescription
         }
     }

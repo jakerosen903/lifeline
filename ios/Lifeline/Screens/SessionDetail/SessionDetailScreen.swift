@@ -4,11 +4,15 @@ import SwiftUI
 /// One session: cards still waiting for an answer, the memories it produced, and every
 /// moment, each playable. The timeline proper is M3.
 struct SessionDetailScreen: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmingDelete = false
+    private let onDeleted: (() -> Void)?
     /// Made once per navigation: a parent that re-renders (the landing polls while sorting) must
     /// not swap the model, and with it the cards' touched state, under the person.
     @State private var viewModel: SessionDetailViewModel
 
-    init(session: Session, deps: Dependencies) {
+    init(session: Session, deps: Dependencies, onDeleted: (() -> Void)? = nil) {
+        self.onDeleted = onDeleted
         _viewModel = State(initialValue: SessionDetailViewModel(session: session, deps: deps))
     }
 
@@ -101,6 +105,18 @@ struct SessionDetailScreen: View {
         .photoErrorSlot(viewModel.photoCard.error)
         .navigationTitle(viewModel.session.startedAt.formatted(.dateTime.month().day().hour().minute()))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if viewModel.canDelete {
+                Button("Delete recording…", systemImage: "trash", role: .destructive) {
+                    viewModel.stop()
+                    confirmingDelete = true
+                }
+                .accessibilityIdentifier("detail.delete")
+            }
+        }
+        .modifier(RecordingDeletionSheet(isPresented: $confirmingDelete, session: viewModel.session, deps: viewModel.deps) {
+            if let onDeleted { onDeleted() } else { dismiss() }
+        })
         .onAppear { viewModel.refresh() }
         .onDisappear { viewModel.stop() }
         .navigationDestination(item: Binding(get: { viewModel.openedEntity }, set: { viewModel.openedEntity = $0 })) { entity in
