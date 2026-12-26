@@ -141,7 +141,7 @@ final class SessionViewModel: Identifiable {
     // MARK: - Lifecycle
 
     /// Starts the recorder. A failure is shown on the session screen, not thrown past it.
-    func start() async {
+    func start(stagedPhoto: PhotoStoryDraft? = nil) async {
         let (statuses, statusContinuation) = AsyncStream<TranscriberAvailability>.makeStream()
         let sessionID = SessionID()
         let queue = deps.makeExtractionQueue(for: sessionID)
@@ -171,7 +171,7 @@ final class SessionViewModel: Identifiable {
         do {
             // Rule: a session with a photo started from it; one with a subject, on a page; none, on a tab.
             try await recorder.start(id: sessionID, kind: kind, subject: subject?.entityID, subjectPhoto: photo?.id,
-                                     startedFrom: photo != nil ? .photo : (subject == nil ? .tab : .page))
+                                     startedFrom: photo != nil ? .photo : (subject == nil ? .tab : .page), stagedPhoto: stagedPhoto)
         } catch {
             startError = "Could not start recording: \(error.localizedDescription)"
             observation?.cancel()
@@ -180,6 +180,8 @@ final class SessionViewModel: Identifiable {
             self.interviewer = nil
             self.recorder = nil
         }
+        // Successful commits have already moved the file. Earlier failures can leave the draft here.
+        if let stagedPhoto { await deps.photos.discardStory(stagedPhoto) }
     }
 
     /// Start the clock on the first confirmed write, and the voice only when it can hear an interruption.

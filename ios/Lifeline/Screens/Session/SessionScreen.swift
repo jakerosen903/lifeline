@@ -108,7 +108,10 @@ struct SessionScreen: View {
 
     /// A photo session keeps its photo above the question, in both views.
     @ViewBuilder private var sessionPhoto: some View {
-        if let photo = viewModel.photo { SessionPhoto(photo: photo, cache: viewModel.deps.photoImages) }
+        // A staged image is at its permanent URL only after the recorder inserts the session.
+        if let photo = viewModel.photo, viewModel.state.sessionID != nil {
+            SessionPhoto(photo: photo, cache: viewModel.deps.photoImages)
+        }
     }
 
     /// One tap makes the interviewer quiet for the session; one tap asks it back (spec M8, "Quiet, by tap").

@@ -77,6 +77,7 @@ public actor SessionRecorder {
     private let localOnly: Bool
     private let hooks: RecorderHooks
     private var session: Session?
+    private var stagedPhoto: PhotoStoryDraft?
     private var recordingURL: URL?
     private var startup: Task<Void, Error>?
     private var stopping: Task<Void, Error>?
@@ -108,16 +109,22 @@ public actor SessionRecorder {
     @discardableResult
     public func start(id: SessionID = SessionID(), kind: SessionKind = .quick,
                       subject: EntityID? = nil, subjectPhoto: PhotoID? = nil,
-                      startedFrom: SessionOrigin = .tab) async throws -> SessionID {
+                      startedFrom: SessionOrigin = .tab, stagedPhoto: PhotoStoryDraft? = nil) async throws -> SessionID {
         precondition(session == nil, "SessionRecorder is single-use")
         let url = try audioURL(id)
         guard !FileManager.default.fileExists(atPath: url.path) else {
             throw AudioFileWriter.Error.writerFailed("file already exists")
         }
-        let row = Session(id: id, startedAt: now(), endedAt: nil, audioPath: url.lastPathComponent,
+        var row = Session(id: id, startedAt: now(), endedAt: nil, audioPath: url.lastPathComponent,
                           stageLog: "[]", landingChoiceMade: false, kind: kind,
                           subjectEntityID: subject, subjectPhotoID: subjectPhoto, startedFrom: startedFrom)
-        try sessions.insert(row)
+        if let stagedPhoto {
+            // The photo and session become visible together, before capture can write a byte.
+            row = try stagedPhoto.commit(row, in: sessions)
+            self.stagedPhoto = stagedPhoto
+        } else {
+            try sessions.insert(row)
+        }
         session = row
         recordingURL = url
         state.sessionID = id
@@ -151,7 +158,12 @@ public actor SessionRecorder {
             guard values.isRegularFile == true, values.fileSize == 0 else { return false }
             try FileManager.default.removeItem(at: url)
         }
-        try sessions.delete(id)
+        if let stagedPhoto {
+            try stagedPhoto.deleteEmptySession(id, in: sessions)
+            self.stagedPhoto = nil
+        } else {
+            try sessions.delete(id)
+        }
         session = nil
         state = RecorderState()
         return true

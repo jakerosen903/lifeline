@@ -56,7 +56,7 @@ struct Dependencies {
     /// Link, unlink, copy a picture, the check of linked contacts, and the look again after access.
     let contactLinks: ContactLinkActions
     /// Under `-uiTesting-pickPhoto <path>`: "Add a photo" adds this file without the picker (decision 22), and
-    /// "Tell a story about a photo" starts with it.
+    /// "Choose a photo" offers it as the selection for a new story.
     var pickPhotoPath: String? = nil
     /// Under `-uiTesting-pickPhotos <path>,<path>`: "Add a photo" adds these files in order without the picker (part 4).
     var pickPhotoList: [String]? = nil
@@ -90,10 +90,10 @@ struct Dependencies {
     }
 
     /// If the bank or preferences are unavailable, leave the story open.
-    func storyDraft(topic: StoryTopic, showQuestion: Bool) -> StoryDraft {
+    func storyDraft(topic: StoryTopic, showQuestion: Bool, photoIdea: PhotoStoryIdea? = nil) -> StoryDraft {
         do {
             return try StoryDraft(topic: topic, bank: StoryQuestionBank.load(), lastUsed: promptLog.lastUsed(),
-                                  muted: promptLog.mutedIDs(), showQuestion: showQuestion)
+                                  muted: promptLog.mutedIDs(), showQuestion: showQuestion, photoIdea: photoIdea)
         } catch {
             return StoryDraft(topic: topic, bank: [], lastUsed: [:], muted: [], showQuestion: false)
         }
@@ -401,6 +401,8 @@ struct Dependencies {
     /// add a photo (the sweep is not serialised with `add`). A failed sweep is logged and never stops launch:
     /// whatever it left, the next launch tries again.
     private static func sweepPhotos(root: URL, db: AppDatabase) {
+        do { try PhotoLibrary.discardAbandonedStories(root: root) }
+        catch { print("[photos] Could not clear abandoned photo previews.") }
         do {
             let swept = try PhotoLibrary.sweep(root: root, photos: PhotoRepository(db))
             if swept.rows + swept.files > 0 { print("[photos] sweep removed \(swept.rows) rows and \(swept.files) files") }

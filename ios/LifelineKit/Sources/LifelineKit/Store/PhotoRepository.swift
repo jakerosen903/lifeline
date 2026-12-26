@@ -8,6 +8,8 @@ public struct PhotoRepository: Sendable {
 
     public init(_ db: AppDatabase) { self.db = db }
 
+    func sharesArchive(with sessions: SessionRepository) -> Bool { db === sessions.db }
+
     // MARK: - Reads
 
     public func photo(id: PhotoID) throws -> Photo? {

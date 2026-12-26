@@ -61,10 +61,13 @@ struct QuestionActions: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 if draft.hasAnother {
-                    Button(draft.opening == nil ? "Give me a question" : "Another question",
-                           systemImage: "arrow.triangle.2.circlepath", action: another)
-                        .frame(minHeight: 44)
-                        .accessibilityIdentifier("question.another")
+                    Button(action: another) {
+                        Label(draft.opening == nil ? "Give me a question" : "Another question",
+                              systemImage: "arrow.triangle.2.circlepath")
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("question.another")
                 }
                 if let opening = draft.opening {
                     Menu {
@@ -85,9 +88,10 @@ struct QuestionActions: View {
                 }
             }
             if draft.opening != nil {
-                Button("I have my own story", action: ownStory)
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("question.own")
+                Button(action: ownStory) {
+                    Text("I have my own story").frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("question.own")
             }
         }
         .font(.subheadline.weight(.medium))

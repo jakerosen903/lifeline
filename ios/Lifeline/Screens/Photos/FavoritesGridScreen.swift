@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The person's Favorites (or the photos they allowed), newest first, under its heading, with "All photos" for the
-/// system picker. A tap on a photo starts its story: there is no second confirmation. Each photo's label says only
+/// system picker. A tap on a photo opens its preview. Each photo's label says only
 /// that it is a photo and where it sits; the app never says what a photo shows.
 struct FavoritesGridScreen: View {
     let heading: String
@@ -18,7 +18,7 @@ struct FavoritesGridScreen: View {
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("favorites.heading")
                 // Above the grid, so it is in reach however many favorites there are.
-                Button { viewModel.showsAllPhotos = true } label: {
+                Button { viewModel.changePhoto() } label: {
                     Label("All photos", systemImage: "photo.on.rectangle.angled")
                         .font(.headline)
                         .frame(maxWidth: .infinity, minHeight: 44)

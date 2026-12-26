@@ -53,22 +53,43 @@ public struct StoryDraft: Identifiable, Sendable {
     public let id = UUID()
     public let topic: StoryTopic
     public private(set) var opening: OpeningPrompt?
+    public private(set) var pictureOnly = false
     private var remaining: [StoryQuestion]
     private let lastUsed: [String: Date]
 
     public init(topic: StoryTopic, bank: [StoryQuestion], lastUsed: [String: Date],
-                muted: Set<String>, showQuestion: Bool) {
+                muted: Set<String>, showQuestion: Bool, photoIdea: PhotoStoryIdea? = nil) {
         self.topic = topic
         self.lastUsed = lastUsed
         remaining = bank.filter { $0.scope == topic.scope && !muted.contains($0.id) }
-        if showQuestion { anotherQuestion() }
+        guard showQuestion else { return }
+        if case .photo = topic, let photoIdea,
+           let index = remaining.firstIndex(where: { $0.id == photoIdea.questionID }) {
+            opening = topic.opening(for: remaining.remove(at: index))
+        } else {
+            anotherQuestion()
+        }
     }
 
     public var hasAnother: Bool { !remaining.isEmpty }
 
     public mutating func useOwnStory() { opening = nil }
 
+    /// For inherited or unfamiliar pictures, ask only what the person can see or chose.
+    /// Filter the remaining pool so this cannot reintroduce a skipped or muted question.
+    public mutating func onlyKnowPicture() {
+        guard case .photo = topic, !pictureOnly else { return }
+        pictureOnly = true
+        let safe = ["v2.photo.first", "v2.photo.detail", "v2.photo.why"]
+        remaining = safe.compactMap { id in remaining.first { $0.id == id } }
+        if let opening, !safe.contains(opening.id) { anotherQuestion() }
+    }
+
     public mutating func anotherQuestion() {
+        if pictureOnly {
+            opening = remaining.isEmpty ? nil : topic.opening(for: remaining.removeFirst())
+            return
+        }
         // Never used first, then oldest use. This puts everything used in the last
         // seven days behind every fresh question, even when all but one are recent.
         // min keeps file order for ties, with a different angle preferred on equal use.

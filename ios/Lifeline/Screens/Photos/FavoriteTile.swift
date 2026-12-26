@@ -12,7 +12,7 @@ struct FavoriteTile: View {
     @State private var image: UIImage?
 
     var body: some View {
-        Button { Task { await viewModel.pick(photo) } } label: {
+        Button { viewModel.select(.favorite(photo)) } label: {
             Color.clear
                 .aspectRatio(1, contentMode: .fit)
                 .overlay {

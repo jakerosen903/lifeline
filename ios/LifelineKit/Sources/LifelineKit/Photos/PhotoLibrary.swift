@@ -50,6 +50,45 @@ public actor PhotoLibrary {
         try importPhoto(fileAt: source, assetLocalID: assetLocalID, now: now, link: nil).photo
     }
 
+    /// A private preview keeps its own copy even when the archive knows the same picture.
+    /// Until Record, picking again cannot create a row, repair a file or change an existing link.
+    public func stageStory(fileAt source: URL, assetLocalID: String?) throws -> PhotoStoryDraft {
+        try Task.checkCancellation()
+        let hash = try PhotoImport.sha256(of: source)
+        let existing = try photos.photo(sha256: hash)
+        let id = UUID()
+        let folder = try PhotoStoryDraft.directory(under: root)
+        let preview = folder.appending(path: "\(id.uuidString).jpg")
+        do {
+            let size = try writeCopy(source, preview)
+            #if os(iOS)
+            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: preview.path)
+            #endif
+            try Task.checkCancellation()
+            let photo = try existing ?? Self.preparedPhoto(id: PhotoID(), assetLocalID: assetLocalID, sha256: hash,
+                                                         metadata: PhotoImport.metadata(of: source), size: size, now: .now)
+            return PhotoStoryDraft(id: id, photo: photo, previewURL: preview, root: root, photos: photos, existing: existing != nil)
+        } catch {
+            try? FileManager.default.removeItem(at: preview)
+            throw error
+        }
+    }
+
+    public func discardStory(_ draft: PhotoStoryDraft) {
+        draft.discard(under: root)
+    }
+
+    /// Launch only, before the first picker or recording can start.
+    public nonisolated static func discardAbandonedStories(root: URL) throws {
+        let folder = try PhotoStoryDraft.directory(under: root, create: false)
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: folder.path) else { return }
+        for name in try fm.contentsOfDirectory(atPath: folder.path)
+        where name.hasSuffix(".jpg") && UUID(uuidString: String(name.dropLast(4))) != nil {
+            _ = deleteIfPresent(folder.appending(path: name))
+        }
+    }
+
     /// The session lets go of its photo; when nothing else holds the photo, its row and then its file go.
     public func removeFromStory(_ session: SessionID) throws {
         ArchiveAccess.lock.lock()
@@ -71,10 +110,7 @@ public actor PhotoLibrary {
         let id = PhotoID()
         let fileName = Self.fileName(for: id)
         let size = try writeFile(from: source, named: fileName)
-        let photo = Photo(id: id, fileName: fileName, assetLocalID: assetLocalID,
-                          takenAt: metadata.takenAt, takenOrigin: metadata.takenAt == nil ? nil : .exif,
-                          lat: metadata.lat, lon: metadata.lon, locationOrigin: metadata.lat == nil ? nil : .exif,
-                          sha256: sha256, pixelWidth: size.width, pixelHeight: size.height, addedAt: now)
+        let photo = Self.preparedPhoto(id: id, assetLocalID: assetLocalID, sha256: sha256, metadata: metadata, size: size, now: now)
         do {
             if let subject {
                 try photos.insert(photo, linkingTo: subject, alsoWriting: { db in try recordNew?(db, photo.id) })
@@ -86,6 +122,14 @@ public actor PhotoLibrary {
             throw error
         }
         return (photo, true)
+    }
+
+    private static func preparedPhoto(id: PhotoID, assetLocalID: String?, sha256: String, metadata: PhotoImport.Metadata,
+                                      size: (width: Int, height: Int), now: Date) -> Photo {
+        Photo(id: id, fileName: fileName(for: id), assetLocalID: assetLocalID,
+              takenAt: metadata.takenAt, takenOrigin: metadata.takenAt == nil ? nil : .exif,
+              lat: metadata.lat, lon: metadata.lon, locationOrigin: metadata.lat == nil ? nil : .exif,
+              sha256: sha256, pixelWidth: size.width, pixelHeight: size.height, addedAt: now)
     }
 
     /// Writes the downscaled copy to `.<name>.partial`, then renames it to `<name>`. A failure leaves no partial file.
@@ -163,7 +207,7 @@ public actor PhotoLibrary {
     private static func fileName(for photo: PhotoID) -> String { "\(photo.rawValue).jpg" }
 
     /// True when a file was there and is now gone.
-    private static func deleteIfPresent(_ file: URL) -> Bool {
+    static func deleteIfPresent(_ file: URL) -> Bool {
         guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return false }
         return (try? FileManager.default.removeItem(at: file)) != nil
     }
