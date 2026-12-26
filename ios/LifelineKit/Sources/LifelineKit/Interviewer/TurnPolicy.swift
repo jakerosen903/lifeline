@@ -16,6 +16,8 @@ public struct SafetyCheck: Equatable, Sendable {
 /// What the policy hears. A nil check means the interviewer call failed, or the segment was never asked about.
 public enum TurnInput: Equatable, Sendable {
     case speechStarted, partial, userPaused
+    /// An explicit request to leave a subject alone. Keep the fixed safety and landing paths available.
+    case boundary
     /// Only segments that keep words of the person's; a segment emptied of the app's words is never stored.
     case segmentStored(SegmentID)
     case interviewerCheck(SegmentID, SafetyCheck?)
@@ -40,6 +42,7 @@ public struct TurnOffer: Equatable, Sendable {
 
 public enum QuietReason: Equatable, Sendable {
     case personSpeaking, appSpeaking, heavy, quiet, gate, stale, noSegmentSince, questionTooSoon, windDown, quickStory, openingTooLate
+    case screenOnly, reflectionLimit, boundary
 }
 
 public enum TurnDecision: Equatable, Sendable {
@@ -67,6 +70,13 @@ public struct TurnPolicy: Equatable, Sendable {
     private var flags: [SegmentID: Flags] = [:]
     /// Rule 2: the extractor flagged a disclosure or a wish to stop on some segment.
     private var heavy = false
+    private var declined = false
+    private var reflected = false
+
+    /// A failed or missing check blocks generated language. A known boundary also hides authored cues.
+    var suppressesCues: Bool { heavy || uncleanCheck || declined }
+    var canCheckDuringStory: Bool { stage == .open }
+
     /// Rule 4: an interviewer check on some segment was not clean.
     private var uncleanCheck = false
     /// Rule 4, "a failed or missing check is not clean": segments whose interviewer check failed and whose
@@ -85,6 +95,8 @@ public struct TurnPolicy: Equatable, Sendable {
 
     public mutating func observe(_ input: TurnInput, at now: Duration) {
         switch input {
+        case .boundary:
+            declined = true
         case .speechStarted:
             speechOpen = true; lastSpeechStart = now
         case .partial:
@@ -104,11 +116,13 @@ public struct TurnPolicy: Equatable, Sendable {
             flags[id] = segmentFlags
             uncheckedSegments.remove(id)
             if segmentFlags.isHeavy { heavy = true }
+            if segmentFlags.wantsToChangeSubject { declined = true }
         case .stage(let newStage):
             stage = newStage
         case .quiet(let isQuiet):
             quiet = isQuiet
         case .turnStarted(let turnKind):
+            if turnKind == .reflection { reflected = true }
             appSpeaking = true; segmentSinceLastTurn = false
             recentTurns = Array((recentTurns + [turnKind]).suffix(2))
         case .turnEnded:
@@ -127,25 +141,36 @@ public struct TurnPolicy: Equatable, Sendable {
         if isModel && heavy { return .stayQuiet(.heavy) }
         if quiet && !answersTheArc { return .stayQuiet(.quiet) }
         if offer.kind != .opening && !answersTheArc && !gateOpen { return .stayQuiet(.gate) }
-        if let requested = offer.requestedAt, let spoke = lastSpeechStart, spoke > requested { return .stayQuiet(.stale) }
+        if let requested = offer.requestedAt,
+           (lastSpeechStart.map { $0 > requested } == true || lastPartial.map { $0 > requested } == true) {
+            return .stayQuiet(.stale)
+        }
         if offer.kind == .opening && lastSpeechStart != nil { return .stayQuiet(.openingTooLate) }
         // The arc's answer is exempt at all times, not only right after a disclosure: a late heavy flag must never block it.
         if !answersTheArc && !segmentSinceLastTurn { return .stayQuiet(.noSegmentSince) }
         if offer.kind.isQuestion && recentTurns.contains(where: \.isQuestion) { return .stayQuiet(.questionTooSoon) }
         // `ended` holds model turns too: the session is landing.
         if isModel && stage != .open { return .stayQuiet(.windDown) }
-        if kind == .quick && offer.kind != .opening && !answersTheArc { return .stayQuiet(.quickStory) }
+        if kind == .quick && !answersTheArc { return .stayQuiet(.quickStory) }
+        // Historical opening and question turns still count for spacing and transcript playback.
+        // During recording the only conversational turn is one short reflection in Settle in.
+        if offer.kind.isQuestion || offer.kind == .aboutApp { return .stayQuiet(.screenOnly) }
+        if offer.kind == .reflection {
+            if declined { return .stayQuiet(.boundary) }
+            if reflected { return .stayQuiet(.reflectionLimit) }
+        }
         return .speak
     }
 
     /// The newest stored segment, once `replyGrace` has passed since its pause with no speech and no turn
     /// since, and only if no check for it has come back yet (it was not asked about already).
     public func segmentAwaitingReply(at now: Duration) -> SegmentID? {
-        segmentAwaiting(at: now, in: [.open])
+        guard !declined, !reflected else { return nil }
+        return segmentAwaiting(at: now, in: [.open])
     }
 
-    /// As `segmentAwaitingReply`, and in `windDown` too: a waiting wrap-up needs the newest segment's check.
-    /// The loop asks for the check only there; a reply's words are never spoken.
+    /// Safety checks can continue after the one reflection. In wind-down only a waiting
+    /// wrap-up needs the newest segment's check. The response text is always discarded.
     public func segmentAwaitingCheck(at now: Duration) -> SegmentID? {
         segmentAwaiting(at: now, in: [.open, .windDown])
     }

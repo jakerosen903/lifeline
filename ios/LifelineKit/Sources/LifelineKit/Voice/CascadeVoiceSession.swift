@@ -28,6 +28,7 @@ public actor CascadeVoiceSession: VoiceSession {
     private var segmenter: Segmenter
     private var pendingWords: [TranscribedWord] = []
     private var lastChunkEndMs: Milliseconds = 0
+    public var capturedMs: Milliseconds { lastChunkEndMs }
     private var events: AsyncStream<VoiceEvent>.Continuation?
     private var sourceTask: Task<Void, Never>?
     /// Only a writer that opened a new file in this attempt can leave an empty container.

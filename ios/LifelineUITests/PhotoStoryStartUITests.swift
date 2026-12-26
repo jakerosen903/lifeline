@@ -12,7 +12,8 @@ final class PhotoStoryStartUITests: XCTestCase {
     private func launch(_ arguments: [String] = [], fixture: String = "photo-orange") throws -> XCUIApplication {
         let app = XCUIApplication()
         let path = try XCUIApplication.fixturePath(fixture, ext: "jpg")
-        app.launchArguments = ["-uiTesting", "-uiTesting-pickPhoto", path] + arguments
+        // Keep the opening on screen long enough to check the selected wording before scripted speech.
+        app.launchArguments = ["-uiTesting", "-uiTesting-slow", "-uiTesting-pickPhoto", path] + arguments
         app.launch()
         app.skipFirstOpen()
         XCTAssertTrue(app.waitHittable(app.buttons["home.start"], timeout: 10), "the record bar is on screen")
@@ -72,7 +73,7 @@ final class PhotoStoryStartUITests: XCTestCase {
     /// Waits for the scripted words, then Finish and "Done for now".
     @MainActor
     private func finishWithWords(_ app: XCUIApplication) {
-        app.openReview()
+        app.openTranscript()
         XCTAssertTrue(app.staticTexts["session.segment"].firstMatch.waitForExistence(timeout: 15), "the session hears something, so it lands")
         app.finishSession()
     }
@@ -134,7 +135,7 @@ final class PhotoStoryStartUITests: XCTestCase {
 
     @MainActor
     func testAFavoriteWaitsForRecord() throws {
-        let app = try launch()
+        let app = try launch(["-uiTesting-noTranscript"])
         tapTheEntry(app)
         openFavorites(app)
         waitForGrid(app)
@@ -492,7 +493,7 @@ final class PhotoStoryStartUITests: XCTestCase {
         waitForGrid(app)
         app.buttons.matching(identifier: "favorites.photo").firstMatch.tap()
         recordPhoto(app, caption: Self.newestCaption)
-        app.openReview()
+        app.openTranscript()
         XCTAssertTrue(app.staticTexts["session.segment"].firstMatch.waitForExistence(timeout: 15))
         app.buttons["session.finish"].tap()
         let another = app.buttons["landing.tellAnother"]

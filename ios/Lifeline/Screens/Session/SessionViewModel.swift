@@ -19,7 +19,8 @@ final class SessionViewModel: Identifiable {
     private(set) var startError: String?
     private(set) var stopError: String?
     private(set) var extractionStatus: String?
-    private(set) var draft: StoryDraft
+    private(set) var cues: ListeningCues
+    private(set) var elapsedMs: Milliseconds = 0
     private let opening: OpeningPrompt?
     private(set) var arc: SessionArc { didSet { snapshot.stage = arc.stage } }
     /// The question and the stage, as the interviewer's context reads them off the main actor.
@@ -61,40 +62,37 @@ final class SessionViewModel: Identifiable {
         self.photo = photo
         self.kind = kind
         flow = CardFlow(deps: deps)
-        self.draft = draft
+        cues = ListeningCues(draft: draft, muted: (try? deps.promptLog.mutedIDs()) ?? [])
         let arc = SessionArc(kind: kind, config: deps.arcConfig, startedAt: .now)
         opening = draft.opening
         self.arc = arc
         snapshot = SessionSnapshot(opening: draft.opening?.modelText ?? "", stage: arc.stage)
     }
 
-    var prompt: String { draft.opening?.text ?? "Start wherever you like." }
+    var prompt: String { opening?.text ?? "Start wherever you like." }
+    var hasOpening: Bool { opening != nil }
 
-    /// On-screen help after the first write cannot change the recorded opening or trigger speech.
-    func anotherQuestion() {
-        draft.anotherQuestion()
-        stopSpokenOpening()
+    func requestCue(_ need: ListeningCues.Need = .automatic) {
+        guard isRecording, arc.stage == .open, view == .listen else { return }
+        guard cues.canRequest(need) else { return }
+        hideReflection()
+        interviewer?.yield(.requestedCue)
+        cues.request(need)
     }
 
-    func useOwnStory() {
-        draft.useOwnStory()
-        stopSpokenOpening()
+    func showQuestion() {
+        guard isRecording, arc.stage == .open, view == .listen else { return }
+        guard cues.canShowOpening else { return }
+        hideReflection()
+        interviewer?.yield(.requestedCue)
+        cues.showOpening()
     }
 
-    private func stopSpokenOpening() {
-        guard let recorder, let id = state.speakingTurn,
-              state.turns.contains(where: { $0.id == id && $0.kind == .opening }) else { return }
-        Task { await recorder.interruptTurn(ifPlaying: id) }
-    }
+    func putAway() { cues.putAway() }
 
     var kindText: String {
         if photo != nil { return "a story about a photo" }
         return kind == .quick ? "a quick story" : "settling in"
-    }
-    var possibleMemoryCount: Int { cardQueue.possibleMemoryCount }
-    var countText: String {
-        let n = possibleMemoryCount
-        return n == 1 ? "1 possible memory" : "\(n) possible memories"
     }
     var heavy: Bool { arc.heavy }
     var presentDanger: Bool { arc.presentDanger }
@@ -119,10 +117,19 @@ final class SessionViewModel: Identifiable {
     var canCancel: Bool { state.startedAt == nil && !isStopping && startError == nil }
     var canFinish: Bool { !isStopping && state.startedAt != nil && (isRecording || isPaused) }
     var visibleCards: [Card] { cardQueue.cards }
-    /// The newest thing the interviewer said, for the Listen view. The opening is the prompt already.
-    var latestTurn: InterviewerTurn? { state.turns.last { $0.kind != .opening } }
-    /// The person's segments with the interviewer's turns between them, in file order. The opening is
-    /// left out: the prompt card above the transcript shows it.
+    /// A reflection belongs to one pause. Keep it in the transcript when the moment has passed.
+    private var hiddenReflection: InterviewerTurnID?
+    var latestTurn: InterviewerTurn? {
+        guard let turn = state.turns.last, turn.kind != .opening else { return nil }
+        guard turn.kind == .reflection else { return turn }
+        guard isRecording, !isQuiet, !cues.suppressed, !turn.interrupted, hiddenReflection != turn.id else { return nil }
+        return turn
+    }
+
+    private func hideReflection() {
+        if let turn = state.turns.last, turn.kind == .reflection { hiddenReflection = turn.id }
+    }
+    /// Screen-only cues and the preview are never part of the transcript.
     var transcript: [TranscriptItem] {
         TranscriptItem.merge(segments: state.segments, turns: state.turns.filter { $0.kind != .opening })
     }
@@ -192,9 +199,14 @@ final class SessionViewModel: Identifiable {
             arc = SessionArc(kind: kind, config: deps.arcConfig, startedAt: startedAt)
             persistLog()
             if let opening { try? deps.promptLog.record(promptID: opening.id, session: sessionID) }
+            elapsedMs = state.lastWrittenMs
             ticker = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(1))
+                    guard !Task.isCancelled, self != nil else { return }
+                    let ms = await recorder.capturedMs
+                    guard !Task.isCancelled else { return }
+                    self?.elapsedMs = ms
                     self?.tick()
                 }
             }
@@ -208,7 +220,7 @@ final class SessionViewModel: Identifiable {
     /// The loop hears the session's inputs in order, and the Quiet control follows its state.
     private func startInterviewer(inputs: AsyncStream<InterviewerInput>, recorder: SessionRecorder, session: SessionID,
                                   captureStart: ContinuousClock.Instant) {
-        // Without a service only the opening and the arc's fixed answers can be spoken.
+        // Without a service only the arc’s fixed answers can be spoken.
         let loop = InterviewerLoop(kind: kind, config: deps.arcConfig,
                                    service: deps.interviewer,
                                    context: deps.makeInterviewerContext(for: session, snapshot: snapshot),
@@ -226,18 +238,20 @@ final class SessionViewModel: Identifiable {
             }
         }
         interviewerObservation = Task { [weak self] in
-            for await state in loop.states { self?.isQuiet = state.isQuiet }
+            for await state in loop.states {
+                self?.isQuiet = state.isQuiet
+                if state.isQuiet { self?.hideReflection() }
+                if state.suppressesCues { self?.cues.suppress() }
+            }
         }
         interviewerRuns = true
-        if let opening, draft.opening == opening {
-            interviewer?.yield(.captureStarted(opening: opening.text))
-        }
     }
 
     /// Finish: stops capture, writes the row, returns at once. Sorting carries on behind the landing.
     func finish(cancelIfEmpty: Bool = false) async {
         guard let recorder, !isStopping else { return }
         isStopping = true
+        cues.suppress()
         if captureStart != nil { apply(arc.apply(.finish, now: .now)) }
         ticker?.cancel()
         interviewerObservation?.cancel()
@@ -259,7 +273,11 @@ final class SessionViewModel: Identifiable {
     func pause() async {
         guard let recorder else { return }
         stopError = nil
-        do { try await recorder.pause() } catch { stopError = error.localizedDescription }
+        cues.putAway()
+        do {
+            try await recorder.pause()
+            elapsedMs = await recorder.capturedMs
+        } catch { stopError = error.localizedDescription }
     }
 
     func resume() async {
@@ -281,7 +299,7 @@ final class SessionViewModel: Identifiable {
     }
 
     /// The Quiet control: "Quiet" makes the interviewer quiet for the session and cuts the turn playing,
-    /// of any kind, as "shh" does; "Ask me again" asks it back. Quiet goes on the ordered stream before
+    /// of any kind, as "shh" does. Resume voice allows responses again. Quiet goes on the ordered stream before
     /// the cut, so the loop is quiet before the turn's end reaches it.
     func toggleQuiet() {
         let quiet = !isQuiet
@@ -328,6 +346,7 @@ final class SessionViewModel: Identifiable {
 
     private func apply(_ effect: ArcEffect?) {
         persistLog()
+        if arc.stage != .open { cues.suppress() }
         if let effect { interviewer?.yield(.arc(effect, stage: arc.stage)) }
         switch effect {
         case .offerWrapUp:
@@ -351,18 +370,31 @@ final class SessionViewModel: Identifiable {
     // MARK: - Events
 
     private func apply(_ s: RecorderState) {
-        let previousTurn = state.speakingTurn
+        // A correction can arrive after the segment closes, without another speech start.
+        let priorBytes = state.spoken.utf8.count
         state = s
-        // A slow voice may begin the old question just after it was skipped.
-        if s.speakingTurn != previousTurn, draft.opening != opening { stopSpokenOpening() }
+        let declined = cues.hasDeclined
+        cues.observe(s)
+        if !declined, cues.hasDeclined { interviewer?.yield(.declinedTopic) }
+        if s.capturePhase != .recording || s.isSpeaking || !s.partial.isEmpty {
+            hideReflection()
+        } else if s.spoken.utf8.count > priorBytes, let turn = s.turns.last, turn.kind == .reflection {
+            // Live finals can include the app's own words until the segment is saved.
+            let words = String(decoding: s.spoken.utf8.dropFirst(priorBytes), as: UTF8.self)
+            if s.speakingTurn != turn.id || EchoFilter.nonMatchingCount(words, turnText: turn.text) > 0 {
+                hideReflection()
+            }
+        }
         if s.capturePhase == .failed, s.error != nil, !isStopping {
             Task { await finish() }
         }
         if s.transcriptionState == .unavailable {
+            // Invalidate language even if the recorder published its state before the voice hook.
+            // Keep consuming late safety results until Finish so they can still hide screen cues.
             pendingInputs = nil
+            interviewer?.yield(.voice(.transcriptionUnavailable))
             interviewer?.finish()
             interviewer = nil
-            interviewerObservation?.cancel()
             interviewerRuns = false
         }
         startWhenReady()
@@ -385,6 +417,7 @@ final class SessionViewModel: Identifiable {
             // After the segment's flags, which the queue reports first: a success with none means clean flags.
             interviewer?.yield(.extracted(segment))
         case .flags(let flags, let segment):
+            if flags.wantsToChangeSubject { cues.suppress() }
             interviewer?.yield(.flags(flags, segment: segment))
             apply(arc.apply(.flags(flags), now: .now))
         case .skipped:

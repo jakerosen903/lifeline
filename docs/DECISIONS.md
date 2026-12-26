@@ -2,6 +2,12 @@
 
 One entry per decision. Newest first. Status is Decided, Open, or Superseded.
 
+## 2026-12-26 · Let a recording stay quiet
+
+**Status** Proposed for the local beta. See [quiet recording](specs/2026-12-26-quiet-recording.md).
+
+The storyteller decides when to see another question. Fold the opening after speech starts. Keep elapsed audio time, Pause and Finish visible. A silence of any length must not pick a question. Keep live review behind an explicit action in the transcript. The saved story retains the usual review tools.
+
 ## 2026-12-25 · Preview a photo before recording
 
 **Status** Proposed for the local beta. See [photo story preview](specs/2026-12-25-photo-story-preview.md).

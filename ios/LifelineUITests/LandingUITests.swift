@@ -36,7 +36,7 @@ final class LandingUITests: XCTestCase {
 
     @MainActor
     func testDateClueNeverBecomesTheClosingOrNextOpening() {
-        let app = launchToTimeline()
+        let app = launchToTimeline(arguments: ["-uiTesting-slow"])
         // Keeping the blue-door card leaves “before Maya climbed it” unresolved.
         recordToLanding(app)
         let closing = app.staticTexts["landing.closing"]
@@ -47,9 +47,8 @@ final class LandingUITests: XCTestCase {
         let prompt = app.staticTexts["session.prompt"]
         XCTAssertTrue(prompt.waitForExistence(timeout: 10))
         XCTAssertEqual(prompt.label, "Start wherever you like.")
-        XCTAssertTrue(app.buttons["question.another"].waitForExistence(timeout: 5))
-        app.buttons["question.another"].tap()
-        XCTAssertEqual(prompt.label, "When dinner was over, who stayed at the table?")
+        app.buttons["session.nudge"].tap()
+        XCTAssertTrue(app.waitForLabel(app.staticTexts["session.cue"], "When dinner was over, who stayed at the table?"))
         app.finishSession()
     }
 
@@ -74,26 +73,28 @@ final class LandingUITests: XCTestCase {
     }
 
     @MainActor
-    func testListenViewIsQuietAndCountsPossibleMemories() {
+    func testReviewWaitsForAnExplicitRequestInTheTranscript() {
         let app = launchToTimeline()
         app.startSession(review: false)
-        let count = app.staticTexts["session.count"]
-        XCTAssertTrue(count.waitForExistence(timeout: 5))
-        XCTAssertTrue(count.label.hasSuffix("possible memories") || count.label.hasSuffix("possible memory"), count.label)
-        let two = NSPredicate(format: "label == %@", "2 possible memories")   // the blue door and Maya's climb
-        expectation(for: two, evaluatedWith: count).fulfillmentTimeout(15)
-        XCTAssertFalse(app.any("card.memory").exists, "the Listen view shows no cards")
-        app.openReview()
-        XCTAssertTrue(app.any("card.memory").waitForExistence(timeout: 5), "the review view shows the card")
+        app.waitForSampleSpeech()
+        XCTAssertFalse(app.any("session.count").exists)
+        XCTAssertFalse(app.any("card.memory").exists)
+        app.openTranscript()
+        XCTAssertFalse(app.any("card.memory").exists)
+        app.buttons["session.reviewMemories"].tap()
+        XCTAssertTrue(app.any("card.memory").waitForExistence(timeout: 5))
         app.finishSession()
     }
 
     @MainActor
-    func testQuickStoryNeverSeesTheClock() {
-        let app = launchToTimeline()
+    func testQuickStoryShowsElapsedTimeWithoutAPlannedWrapUp() {
+        let app = launchToTimeline(arguments: ["-uiTesting-longPause"])
         app.startSession(review: false)
         XCTAssertEqual(app.staticTexts["session.kind"].label, "You chose a quick story")
-        RunLoop.current.run(until: Date().addingTimeInterval(13))   // past the settle-in planned length in test config
+        XCTAssertTrue(app.staticTexts["session.elapsed"].waitForExistence(timeout: 5))
+        // A pause much longer than Settle In's planned length cannot select a new question.
+        XCTAssertTrue(app.buttons["session.moreNudges"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["session.cue"].waitForExistence(timeout: 30))
         XCTAssertFalse(app.any("session.wrapUp").exists, "a quick story is never asked to wrap up")
         XCTAssertFalse(app.any("session.nextPrompt").exists, "a quick story is one prompt")
         XCTAssertTrue(app.buttons["session.finish"].exists, "and it is still recording")
@@ -102,15 +103,18 @@ final class LandingUITests: XCTestCase {
 
     @MainActor
     func testSettleInLeavesTheQuestionAloneAfterQuiet() {
-        let app = launchToTimeline()
+        let app = launchToTimeline(arguments: ["-uiTesting-noTranscript"])
         app.startSettleIn()
         XCTAssertTrue(app.buttons["session.finish"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["session.kind"].label, "You chose settling in")
         let prompt = app.staticTexts["session.prompt"]
         let first = prompt.label
+        XCTAssertFalse(app.staticTexts["session.cue"].waitForExistence(timeout: 4))
+        XCTAssertEqual(prompt.label, first)
         XCTAssertTrue(app.any("session.wrapUp").waitForExistence(timeout: 14))
         XCTAssertFalse(app.any("session.nextPrompt").exists)
-        XCTAssertEqual(prompt.label, first)
+        XCTAssertFalse(prompt.exists, "wind-down puts the opening away")
+        XCTAssertFalse(app.buttons["session.nudge"].exists)
         app.finishSession()
     }
 
@@ -130,7 +134,8 @@ final class LandingUITests: XCTestCase {
     @MainActor
     func testPauseAndResumeKeepRecording() {
         let app = launchToTimeline(arguments: ["-uiTesting-slow"])
-        app.startSession()
+        app.startSession(review: false)
+        app.openTranscript()
         let pause = app.buttons["session.pause"]
         let enabled = NSPredicate(format: "isEnabled == true")
         expectation(for: enabled, evaluatedWith: pause).fulfillmentTimeout(5)
@@ -139,7 +144,7 @@ final class LandingUITests: XCTestCase {
         let recording = app.any("session.recording")
         XCTAssertTrue(recording.waitForExistence(timeout: 3))
         XCTAssertTrue(recording.label.contains("Paused"), recording.label)
-        app.openReview()
+        app.openTranscript()
         let before = app.staticTexts.matching(identifier: "session.segment").count
         RunLoop.current.run(until: Date().addingTimeInterval(3))
         XCTAssertEqual(app.staticTexts.matching(identifier: "session.segment").count, before, "nothing arrives while paused")
@@ -439,9 +444,11 @@ final class LandingUITests: XCTestCase {
         XCTAssertTrue(app.buttons["firstOpen.settleIn"].exists)
         XCTAssertTrue(app.buttons["firstOpen.context"].exists, "context is offered, not required")
         app.buttons["firstOpen.settleIn"].tap()
-        XCTAssertTrue(app.buttons["session.finish"].waitForExistence(timeout: 10), "a story starts straight away")
+        XCTAssertTrue(app.staticTexts["question.preview"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["session.finish"].exists)
+        app.recordPreview()
         XCTAssertEqual(app.staticTexts["session.kind"].label, "You chose settling in")
-        app.openReview()
+        app.openTranscript()
         XCTAssertTrue(app.staticTexts["session.segment"].firstMatch.waitForExistence(timeout: 15))
         app.buttons["session.finish"].tap()
         XCTAssertTrue(app.buttons["landing.tellAnother"].waitForExistence(timeout: 10), "the first payoff offers another")

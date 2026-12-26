@@ -43,7 +43,7 @@ final class ShellUITests: XCTestCase {
 
     @MainActor
     func testTheBarNamesThePageAndTheSessionOpensAboutIt() {
-        let app = launch(["-uiTesting-seed"])
+        let app = launch(["-uiTesting-seed", "-uiTesting-noTranscript"])
         openMaya(app)
         XCTAssertTrue(app.waitForLabel(app.buttons["home.start"], "Tell a story about Maya"), "the bar reads “Tell a story about Maya”, was “\(app.buttons["home.start"].label)”")
         let shot = XCTAttachment(screenshot: app.screenshot())
@@ -88,12 +88,12 @@ final class ShellUITests: XCTestCase {
     @MainActor
     func testTellAnotherKeepsThePagesSubject() {
         // `-uiTesting-seedPerson`: no earlier session, so this is the first and its landing offers "Tell another".
-        let app = launch(["-uiTesting-seedPerson"])
+        let app = launch(["-uiTesting-seedPerson", "-uiTesting-slow"])
         openMaya(app)
         XCTAssertTrue(app.waitForLabel(app.buttons["home.start"], "Tell a story about Maya"), "the bar reads “Tell a story about Maya”, was “\(app.buttons["home.start"].label)”")
         app.buttons["home.start"].tap()
         XCTAssertTrue(app.staticTexts["When did Maya catch you off guard?"].waitForExistence(timeout: 5))
-        app.openReview()
+        app.openTranscript()
         XCTAssertTrue(app.staticTexts["session.segment"].firstMatch.waitForExistence(timeout: 15))
         app.buttons["session.finish"].tap()
         XCTAssertTrue(app.buttons["landing.tellAnother"].waitForExistence(timeout: 15))
@@ -111,7 +111,7 @@ final class ShellUITests: XCTestCase {
         XCTAssertTrue(app.buttons["home.start"].isHittable, "the session screen is not up yet")
         app.buttons["home.start"].tap()
         XCTAssertTrue(app.buttons["session.finish"].waitForExistence(timeout: 10))
-        app.openReview()
+        app.openTranscript()
         XCTAssertTrue(app.staticTexts["session.segment"].firstMatch.waitForExistence(timeout: 15), "the session hears something, so it lands")
         app.finishSession()
 

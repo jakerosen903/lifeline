@@ -41,7 +41,7 @@ final class HomeViewModel {
     private(set) var startError: StartError? {
         didSet { if startError == nil { retryDraft = nil } }
     }
-    private var retryDraft: StoryDraft?
+    private var retryDraft: QuestionPreview?
     /// Why the last Start failed. A refused microphone is told apart so the bar can offer Settings.
     enum StartError: Equatable {
         case microphoneDenied
@@ -106,32 +106,43 @@ final class HomeViewModel {
     }
 
     private var isStarting = false
-    var questionPreview: StoryDraft?
-    private var queuedStory: StoryDraft?
+    struct QuestionPreview: Identifiable {
+        let kind: SessionKind
+        let draft: StoryDraft
+        var id: UUID { draft.id }
+    }
+
+    var questionPreview: QuestionPreview?
+    private var queuedStory: QuestionPreview?
 
     func giveMeAQuestion() {
+        preview(kind: .quick, subject: context)
+    }
+
+    private func preview(kind: SessionKind, subject: SessionSubject?) {
         guard !isStarting, presented == nil, questionPreview == nil, photoStart == nil else { return }
         startError = nil
-        questionPreview = deps.storyDraft(topic: StoryTopic(subject: context), showQuestion: true)
+        questionPreview = QuestionPreview(kind: kind,
+            draft: deps.storyDraft(topic: StoryTopic(subject: subject), showQuestion: true))
     }
 
     func recordStory(_ draft: StoryDraft) {
-        guard questionPreview?.id == draft.id else { return }
-        queuedStory = draft
+        guard let preview = questionPreview, preview.id == draft.id else { return }
+        queuedStory = QuestionPreview(kind: preview.kind, draft: draft)
         questionPreview = nil
     }
 
     /// A swipe or Cancel leaves no queued story and never asks for microphone access.
     func questionPreviewClosed() {
-        guard let draft = queuedStory else { return }
+        guard let story = queuedStory else { return }
         queuedStory = nil
-        Task { await beginPreview(draft) }
+        Task { await beginPreview(story) }
     }
 
-    private func beginPreview(_ draft: StoryDraft) async {
+    private func beginPreview(_ preview: QuestionPreview) async {
         let subject: SessionSubject?
-        if case .subject(let page) = draft.topic { subject = page } else { subject = nil }
-        await begin(kind: .quick, subject: subject, draft: draft)
+        if case .subject(let page) = preview.draft.topic { subject = page } else { subject = nil }
+        await begin(kind: preview.kind, subject: subject, draft: preview.draft)
     }
 
     /// Asks for the microphone, activates audio, presents the session screen, then starts the
@@ -139,7 +150,11 @@ final class HomeViewModel {
     /// A second tap while starting or recording does nothing. The subject is fixed by the caller: a page
     /// change while the microphone prompt is up does not change this session.
     func startSession(kind: SessionKind = .quick, subject: SessionSubject?) async {
-        await begin(kind: kind, subject: subject)
+        if kind == .settleIn {
+            preview(kind: kind, subject: subject)
+        } else {
+            await begin(kind: kind, subject: subject)
+        }
     }
 
     private func prepareAudio() async -> StartError? {
@@ -154,12 +169,12 @@ final class HomeViewModel {
     }
 
     private func begin(kind: SessionKind, subject: SessionSubject?, draft: StoryDraft? = nil) async {
-        guard !isStarting, presented == nil, photoStart == nil else { return }
+        guard !isStarting, presented == nil, photoStart == nil, questionPreview == nil else { return }
         isStarting = true
         defer { isStarting = false }
         startError = nil
         if let error = await prepareAudio() {
-            retryDraft = draft
+            retryDraft = draft.map { QuestionPreview(kind: kind, draft: $0) }
             startError = error
             return
         }

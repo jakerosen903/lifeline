@@ -41,13 +41,14 @@ final class LaunchUITests: XCTestCase {
     func testRecordStopAndPlayBackAMoment() {
         let app = launch()
         app.skipFirstOpen()
-        app.startSession()
+        app.startSession(review: false)
+        app.openTranscript()
 
         XCTAssertTrue(app.buttons["session.finish"].waitForExistence(timeout: 5))
         let firstMoment = app.staticTexts["session.segment"].firstMatch
         XCTAssertTrue(firstMoment.waitForExistence(timeout: 10), "a scripted segment should appear")
         XCTAssertTrue(firstMoment.label.contains("blue door"))
-        XCTAssertTrue(app.staticTexts["session.prompt"].exists, "the prompt stays on screen while the person talks")
+        XCTAssertFalse(app.staticTexts["session.prompt"].exists, "the free story leaves the words in focus")
         XCTAssertTrue(app.otherElements["session.listening"].exists, "the listening indicator stays on screen")
         app.finishSession()
 

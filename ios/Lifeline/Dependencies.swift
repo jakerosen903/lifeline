@@ -313,6 +313,9 @@ struct Dependencies {
             speaks: { args.contains("-uiTesting-speaks") && LifelineSpeaks.isOn },
             makeVoiceSession: { _, onStatus in
                 onStatus(.ready)
+                if args.contains("-uiTesting-longPause") {
+                    return ScriptedVoiceSession(script: Array(ScriptedVoiceSession.sampleScript.prefix(1)), minimumDurationMs: 40_000)
+                }
                 if args.contains("-uiTesting-noTranscript") { return ScriptedVoiceSession(script: []) }
                 // `-uiTesting-slow`: a segment every few seconds, for tests that act between segments.
                 if args.contains("-uiTesting-followUps") { return ScriptedVoiceSession(script: ScriptedVoiceSession.followUpScript, intervalMs: 800) }

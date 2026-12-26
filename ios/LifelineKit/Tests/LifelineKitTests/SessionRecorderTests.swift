@@ -100,6 +100,8 @@ private func waitUntil(_ cond: @escaping () async -> Bool, timeoutMs: Int = 2_00
     var s = await rec.state
     #expect(s.partial == "the bl" && s.isInterrupted)
     await voice.emit(.resumed)
+    await waitUntil { await rec.state.capturePhase == .recording }
+    #expect(await rec.state.partial.isEmpty, "an abandoned partial must not block cues after resuming")
     await voice.emit(.segmentClosed(SegmentTranscript(range: MsRange(start: 0, end: 4_000), text: "the blue", words: [w("the", 0, 300), w("blue", 300, 700)])))
     await waitUntil { await rec.state.segments.count == 1 }
     s = await rec.state

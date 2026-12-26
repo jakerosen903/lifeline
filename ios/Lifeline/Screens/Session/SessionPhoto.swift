@@ -7,16 +7,16 @@ import SwiftUI
 /// The app never says what the photo shows.
 struct SessionPhoto: View {
     static let label = "Photo for this story"
-    private static let maxHeight: CGFloat = 220
 
     let photo: Photo
     let cache: PhotoImageCache
+    var maxHeight: CGFloat = 220
 
     var body: some View {
         let ratio = CGFloat(max(photo.pixelWidth, 1)) / CGFloat(max(photo.pixelHeight, 1))
         PhotoImageView(photo: photo, size: .large, cache: cache) { Theme.sand }
             .aspectRatio(ratio, contentMode: .fit)
-            .frame(maxHeight: Self.maxHeight)
+            .frame(maxHeight: maxHeight)
             .clipShape(RoundedRectangle(cornerRadius: 14))
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement()

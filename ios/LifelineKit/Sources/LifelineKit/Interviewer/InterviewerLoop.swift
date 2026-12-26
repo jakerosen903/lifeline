@@ -3,16 +3,19 @@ import Foundation
 /// What the session view shows about the interviewer.
 public struct InterviewerState: Equatable, Sendable {
     public var isQuiet: Bool
-    public init(isQuiet: Bool) { self.isQuiet = isQuiet }
+    /// Sticky for known disclosure, stop or refusal. Quiet alone still allows a requested local cue.
+    public var suppressesCues: Bool
+    public init(isQuiet: Bool, suppressesCues: Bool = false) {
+        self.isQuiet = isQuiet
+        self.suppressesCues = suppressesCues
+    }
 }
 
 /// Feeds the session's events to a `TurnPolicy` and offers it turns. A turn the policy lets through
 /// goes to `speak` (`SessionRecorder.speak` in the app), which returns false when the voice refused it.
-/// Fixed turns: the opening, the arc's answer to a disclosure or a wish to stop, and the wrap-up.
-/// Model turns: once `replyGrace` has passed after a story lands, one call to the interviewer asks for a
-/// short reflection and the segment's safety check. In `windDown`, a waiting wrap-up gets a check-only call:
-/// its check opens the gate, and its words are never spoken. `now` is the time since the session started;
-/// `sleep` waits on the same clock, so tests drive both by hand.
+/// Safety and wind-down use fixed text. A quick story has no conversational turns. Settle in
+/// allows at most one short reflection. Safety checks continue after that reflection, and
+/// a waiting wrap-up can request a check during wind-down. The opening stays on the screen.
 public actor InterviewerLoop {
     public nonisolated let states: AsyncStream<InterviewerState>
     private let stateContinuation: AsyncStream<InterviewerState>.Continuation
@@ -39,7 +42,10 @@ public actor InterviewerLoop {
 
     private var policy: TurnPolicy
     private var isQuiet = false
-    private var openingOffered = false
+    /// A reflection must still be about the uninterrupted thought that prompted its request.
+    /// Clear the candidate on any new activity, even at the very same clock tick.
+    private var eligiblePause = false
+    private var reflectionCandidate: SegmentID?
     /// Stage `ended`: the session is landing and nothing more is offered.
     private var ended = false
     /// Turns the policy held back. Disclosure texts first, then the wind-down line, then the gated turns;
@@ -56,11 +62,11 @@ public actor InterviewerLoop {
     /// Counts drafts handed to `speak`, so a refusal that returns late knows whether its draft is still out.
     private var handCount = 0
     private var playingHand = 0
-    /// The hand this loop asked the voice to cut for a disclosure. A cut turn is never offered again,
+    /// The hand this loop asked the voice to cut. A cut turn is never offered again,
     /// except the wind-down line, which is said after the disclosure text.
     private var cutHand: Int?
     /// Between `.paused` or `.interrupted` and `.resumed`. Saves offers the voice would refuse;
-    /// a refused draft is requeued anyway, so nothing depends on this matching the session's state.
+    /// a refused fixed response waits for another chance after resume.
     private var suspended = false
     /// The person paused after their newest speech start, so a refusal for speaking is a partial's hold.
     private var pausedSinceSpeech = false
@@ -102,25 +108,30 @@ public actor InterviewerLoop {
         (states, stateContinuation) = AsyncStream.makeStream()
     }
 
-    /// The opening is offered once, now or never: a refused opening (the person already spoke) is dropped.
-    public func captureStarted(opening: String) async {
-        guard !openingOffered, !ended, !suspended else { return }
-        openingOffered = true
-        let turn = Queued(draft: TurnDraft(kind: .opening, source: .fixed, text: opening))
-        guard playing == nil, decide(turn) == .speak else { return }
-        await hand(turn)
-    }
-
     public func voice(_ event: VoiceEvent) async {
         switch event {
         case .speechStarted:
             observe(.speechStarted)
             pausedSinceSpeech = false
+            await invalidateReflection()
         case .transcriptPartial:
             observe(.partial)
+            await invalidateReflection()
+        case .transcriptFinal(let result):
+            // Finals normally complete the paused segment before storage. After storage a
+            // final can correct the thought without a preceding speech start or partial.
+            guard reflectionCandidate != nil else { return }
+            let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let heard = text.isEmpty ? result.words.map(\.text).joined(separator: " ") : text
+            guard !heard.isEmpty else { return }
+            // The transcriber can also return our own voice while a reflection plays.
+            if started, let playing, playing.kind == .reflection,
+               EchoFilter.nonMatchingCount(heard, turnText: playing.draft.text) == 0 { return }
+            await invalidateReflection()
         case .userPaused:
             observe(.userPaused)
             pausedSinceSpeech = true
+            eligiblePause = !isQuiet && !suspended
             lastPause = now()
             scheduleRetry(after: config.replyGrace)
         case .turnStarted:
@@ -133,18 +144,16 @@ public actor InterviewerLoop {
             observe(.turnEnded)
             let wasCut = cutHand != nil && cutHand == playingHand
             let unstarted = started || wasCut ? nil : playing
-            if wasCut, let playing {
-                if playing.kind == .earlyWindDown {
-                    // A line that played to its end before the cut landed was heard: it is not said again.
-                    if interrupted { requeue(playing) }
-                } else if !started {
-                    log("[interviewer] dropped a \(playing.kind.rawValue) turn: cut for a disclosure")
-                }
-            }
+            // A wind-down line that finished before the cut landed is not said again.
+            if wasCut, interrupted, let playing, playing.kind == .earlyWindDown { requeue(playing) }
             playing = nil; started = false
             if wasCut { cutHand = nil }
             // A started turn that was cut is not spoken again.
-            guard let unstarted else { await offerPending(); askIfAwaiting(); return }
+            guard let unstarted, unstarted.kind != .reflection else {
+                await offerPending()
+                askIfAwaiting()
+                return
+            }
             // Cut before it started (a pause, an interruption, barge-in, a voice that failed): it was
             // never heard. It waits at the front for the next resume, pause's grace or floor retry;
             // an offer now would feed a failing voice the same draft in a loop.
@@ -152,12 +161,19 @@ public actor InterviewerLoop {
         case .paused, .interrupted:
             suspended = true
             if let turn = lastUnstarted { unstartedEnds[turn] = nil }
+            await invalidateReflection()
         case .resumed:
             suspended = false
             await offerPending()
             askIfAwaiting()
-        case .firstWrite, .captureEnded, .transcriptionReady, .transcriptionUnavailable,
-             .transcriptFinal, .segmentClosed, .failed, .heard:
+        case .captureEnded, .transcriptionUnavailable, .failed:
+            ended = true
+            pending.removeAll()
+            await invalidateReflection()
+        case .segmentClosed(let transcript):
+            // A newer segment may arrive inside the grace, before this one gets a check.
+            if ListeningCues.isBoundary(transcript.text) { await declinedTopic() }
+        case .firstWrite, .transcriptionReady, .heard:
             break
         }
     }
@@ -167,6 +183,8 @@ public actor InterviewerLoop {
     public func segmentStored(_ id: SegmentID) {
         observe(.segmentStored(id))
         newestSegment = id
+        reflectionCandidate = eligiblePause && !isQuiet && !suspended ? id : nil
+        pending.removeAll { $0.kind == .reflection }
         guard service != nil else { return }
         let delay = (lastPause ?? now()) + config.replyGrace - now()
         if delay > .zero {
@@ -180,6 +198,7 @@ public actor InterviewerLoop {
     public func flags(_ flags: Flags, segment: SegmentID) async {
         flaggedSegments.insert(segment)
         observe(.extractorFlags(segment, flags))
+        if policy.suppressesCues { await invalidateReflection() }
         await offerPending()
     }
 
@@ -197,6 +216,7 @@ public actor InterviewerLoop {
         if stage == .ended {
             ended = true
             pending = []
+            await invalidateReflection()
             return
         }
         switch effect {
@@ -217,11 +237,23 @@ public actor InterviewerLoop {
         await offerPending()
     }
 
-    public func setQuiet(_ quiet: Bool) {
-        observe(.quiet(quiet))
+    /// A short refusal can finish before the segmenter has enough audio to store a segment.
+    public func declinedTopic() async {
+        observe(.boundary)
+        await invalidateReflection()
+    }
+
+    /// Let a deliberate request for something to read replace any outstanding reflection.
+    public func requestedCue() async {
+        await invalidateReflection()
+    }
+
+    public func setQuiet(_ quiet: Bool) async {
         guard quiet != isQuiet else { return }
+        observe(.quiet(quiet))
         isQuiet = quiet
-        stateContinuation.yield(InterviewerState(isQuiet: quiet))
+        publishState()
+        if quiet { await invalidateReflection() }
     }
 
     /// "Keep going" withdraws a wrap-up that has not been spoken. The arc's answer to a disclosure stays.
@@ -243,7 +275,23 @@ public actor InterviewerLoop {
     // MARK: Private
 
     private func observe(_ input: TurnInput) {
+        let previous = policy.suppressesCues
         policy.observe(input, at: now())
+        if previous != policy.suppressesCues { publishState() }
+    }
+
+    private func publishState() {
+        stateContinuation.yield(InterviewerState(isQuiet: isQuiet, suppressesCues: policy.suppressesCues))
+    }
+
+    /// Discard the words but leave a safety check in flight. A late restrictive result still counts.
+    private func invalidateReflection() async {
+        eligiblePause = false
+        reflectionCandidate = nil
+        pending.removeAll { $0.kind == .reflection }
+        guard playing?.kind == .reflection, cutHand != playingHand else { return }
+        cutHand = playingHand
+        await cut()
     }
 
     private func decide(_ turn: Queued) -> TurnDecision {
@@ -266,9 +314,9 @@ public actor InterviewerLoop {
         pending.insert(turn, at: index)
     }
 
-    /// A turn that was never heard goes to the front of its rank, except the opening, which is now or never.
+    /// Only a fixed response can wait for a second try. A reflection belongs to its original moment.
     private func requeue(_ turn: Queued) {
-        guard turn.kind != .opening else { return }
+        guard turn.kind != .reflection else { return }
         let rank = Self.rank(turn.kind)
         let index = pending.firstIndex { Self.rank($0.kind) >= rank } ?? pending.endIndex
         pending.insert(turn, at: index)
@@ -412,22 +460,17 @@ public actor InterviewerLoop {
 
     // MARK: The interviewer call
 
-    /// Starts one call about the segment awaiting a reply, if the policy names one and no call is out.
-    /// Failing that, a waiting wrap-up gets a check-only call for the newest segment.
+    /// One safety check for the newest segment, even when no further reflection is allowed.
+    /// In wind-down, only a waiting wrap-up can request the check.
     /// The policy and the context are read with no await between them, so the request is built for
     /// the segment the policy named. A context whose newest segment is another one (the repository
     /// is ahead of the loop, or the segment is left out of AI) is never sent: that segment counts as
     /// a failed check, which holds the gate until its flags arrive.
     private func askIfAwaiting() {
         guard let service, call == nil, !ended, !suspended, playing == nil else { return }
-        let segment: SegmentID, checkOnly: Bool
-        if let awaiting = policy.segmentAwaitingReply(at: now()) {
-            segment = awaiting; checkOnly = false
-        } else if pending.contains(where: { $0.kind == .wrapUp }), let awaiting = policy.segmentAwaitingCheck(at: now()) {
-            segment = awaiting; checkOnly = true
-        } else {
-            return
-        }
+        let time = now()
+        guard let segment = policy.segmentAwaitingCheck(at: time),
+              policy.canCheckDuringStory || pending.contains(where: { $0.kind == .wrapUp }) else { return }
         let requestedAt = now()
         let request: InterviewerRequest, sessionWords: [String]
         do {
@@ -444,11 +487,16 @@ public actor InterviewerLoop {
             }
             return
         }
+        let newest = request.segments.first ?? ""
+        if ListeningCues.isBoundary(newest) { observe(.boundary) }
+        let checkOnly = policy.segmentAwaitingReply(at: time) != segment || reflectionCandidate != segment
+            || ListeningCues.isFragment(newest) || newest.contains("?")
         callSegment = segment
         call = Task {
             let result: Result<InterviewerReply, ExtractionError>
             do throws(ExtractionError) { result = .success(try await service.reply(to: request)) } catch { result = .failure(error) }
-            await replied(result, about: segment, checkOnly: checkOnly, requestedAt: requestedAt, sessionWords: sessionWords)
+            await replied(result, about: segment, checkOnly: checkOnly, requestedAt: requestedAt,
+                          newest: newest, sessionWords: sessionWords)
         }
     }
 
@@ -458,7 +506,7 @@ public actor InterviewerLoop {
     /// offered with the time its call started, so speech since then drops it. A check-only reply
     /// feeds the policy and nothing else, not even the about-app line.
     private func replied(_ result: Result<InterviewerReply, ExtractionError>, about segment: SegmentID, checkOnly: Bool,
-                         requestedAt: Duration, sessionWords: [String]) async {
+                         requestedAt: Duration, newest: String, sessionWords: [String]) async {
         call = nil; callSegment = nil
         let ms = Int(((now() - requestedAt) / .milliseconds(1)).rounded())
         switch result {
@@ -469,28 +517,21 @@ public actor InterviewerLoop {
             observe(.interviewerCheck(segment, reply.check))
             if checkOnly {
                 log("[interviewer] \(ms) ms check only")
-            } else if reply.check.isClean {
-                let checked = TurnChecks.validate(reply, sessionWords: sessionWords)
-                log("[interviewer] \(ms) ms \(Self.describe(checked))")
-                if !ended, let turn = Self.turn(for: checked, requestedAt: requestedAt) { enqueue(turn) }
-            } else {
+            } else if !reply.check.isClean {
                 log("[interviewer] \(ms) ms dropped: check not clean")
+            } else if ended || segment != reflectionCandidate {
+                log("[interviewer] \(ms) ms dropped: stale")
+            } else {
+                let checked = TurnChecks.reflection(reply, newest: newest, sessionWords: sessionWords)
+                log("[interviewer] \(ms) ms \(Self.describe(checked))")
+                if case .speak(.reflection, let text) = checked {
+                    enqueue(Queued(draft: TurnDraft(kind: .reflection, source: .model, text: text), requestedAt: requestedAt))
+                }
             }
         }
         await offerPending()
         // A newer segment that waited for this call.
         askIfAwaiting()
-    }
-
-    private static func turn(for checked: CheckedTurn, requestedAt: Duration) -> Queued? {
-        switch checked {
-        case .speak(let kind, let text):
-            Queued(draft: TurnDraft(kind: kind, source: .model, text: text), requestedAt: requestedAt)
-        case .aboutApp:
-            Queued(draft: TurnDraft(kind: .aboutApp, source: .fixed, text: FixedTurns.aboutTheApp), requestedAt: requestedAt)
-        case .none, .dropped:
-            nil
-        }
     }
 
     private static func describe(_ checked: CheckedTurn) -> String {

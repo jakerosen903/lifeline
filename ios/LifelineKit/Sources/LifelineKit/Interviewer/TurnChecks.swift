@@ -28,6 +28,37 @@ public enum TurnChecks {
         return .speak(reply.kind == .reflection ? .reflection : .question, text)
     }
 
+    /// Settle in permits a brief echo of this thought. A model question, invented detail or
+    /// reply about the app can still carry a safety check, but never goes to the voice.
+    static func reflection(_ reply: InterviewerReply, newest: String, sessionWords: [String]) -> CheckedTurn {
+        let checked = validate(reply, sessionWords: sessionWords, maxWords: 6)
+        switch checked {
+        case .speak(.reflection, let text):
+            let words = TurnText.tokens(text)
+            let source = TurnText.tokens(newest)
+            // A literal excerpt can change the meaning if it leaves out a negation or doubt.
+            // Skip the reflection on qualified thoughts, even if the model kept those words.
+            guard qualifiers.isDisjoint(with: source) else { return .dropped("qualified thought") }
+            guard (2...6).contains(words.count), !text.contains("?"),
+                  source.indices.contains(where: { source[$0...].starts(with: words) })
+            else { return .dropped("not a short echo") }
+            return checked
+        case .none, .dropped:
+            return checked
+        case .speak, .aboutApp:
+            return .dropped("only reflections are spoken")
+        }
+    }
+
+    private static let qualifiers: Set<String> = [
+        "not", "never", "no", "none", "neither", "nor", "nothing", "nobody", "without", "hardly",
+        "isnt", "arent", "wasnt", "werent", "dont", "doesnt", "didnt", "cant", "cannot", "wont",
+        "couldnt", "wouldnt", "shouldnt", "havent", "hadnt", "hasnt", "mustnt", "aint",
+        "if", "unless", "maybe", "perhaps", "may", "mayve", "might", "mightve", "could", "couldve",
+        "probably", "possibly", "unsure", "uncertain",
+        "think", "thought", "guess", "suppose", "seems", "doubt"
+    ]
+
     /// A dash joins two words for the count: an em or en dash, or a hyphen between letters.
     private static func dashSeparated(_ text: String) -> String {
         text.replacingOccurrences(of: "[\u{2014}\u{2013}]|(?<=\\p{L})-(?=\\p{L})", with: " ", options: .regularExpression)

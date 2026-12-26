@@ -73,6 +73,8 @@ public enum VoiceCommand: Equatable, Sendable {
 
 /// The voice pipeline behind one interface, so a realtime speech model can replace the cascade later.
 public protocol VoiceSession: Actor {
+    /// Elapsed audio on the capture clock. It does not advance during a pause.
+    var capturedMs: Milliseconds { get }
     func start(writingTo audioURL: URL) async throws -> AsyncStream<VoiceEvent>
     func stop() async throws
     /// Closes what was said and stops capture; the next chunk after `resume` follows the last one on the file clock.

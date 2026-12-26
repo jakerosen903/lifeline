@@ -2,6 +2,7 @@ import Foundation
 @testable import LifelineKit
 
 actor FakeVoiceSession: VoiceSession {
+    var capturedMs: Milliseconds = 0
     private(set) var startCalled = false
     private(set) var stopCalled = false
     private(set) var audioURL: URL?

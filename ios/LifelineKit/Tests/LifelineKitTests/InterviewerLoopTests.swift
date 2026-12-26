@@ -187,24 +187,32 @@ private func disclosureText(_ kind: DisclosureKind) throws -> String {
     try #require(try FixedResponses.spokenDisclosure(kind))
 }
 
-@Test func theOpeningIsSpokenOnce() async {
-    let h = Harness()
-    await h.loop.captureStarted(opening: opening)
-    await h.loop.captureStarted(opening: opening)
-    #expect(h.spoken == [TurnDraft(kind: .opening, source: .fixed, text: opening)])
-    await h.finishTurn()
-    await h.loop.captureStarted(opening: opening)
-    #expect(h.spoken.count == 1, "a later call does not offer it again")
+@Test func silenceCannotOfferTheOpeningOrAnotherQuestion() async {
+    for kind in [SessionKind.quick, .settleIn] {
+        let service = TestInterviewer([.success(reflection("The old garage."))])
+        let h = Harness(kind: kind, service: service)
+        await h.loop.voice(.firstWrite(throughMs: 100))
+        await h.loop.voice(.transcriptionReady)
+        for second in [6.0, 30.0] {
+            h.at(second)
+            await h.loop.voice(.userPaused(afterMs: Int(second * 1_000)))
+            h.at(second + 1.5)
+            await h.gracePasses()
+        }
+        #expect(h.spoken.isEmpty)
+        #expect(await service.requests.isEmpty)
+    }
 }
 
-@Test func theOpeningIsSkippedIfThePersonAlreadySpoke() async {
-    let h = Harness()
+@Test func partialWordsAloneDoNotInviteAnAnswer() async {
+    let service = TestInterviewer([.success(noTurn)])
+    let h = Harness(service: service)
     h.at(0.2); await h.loop.voice(.speechStarted(atMs: 200))
+    h.at(0.9); await h.loop.voice(.transcriptPartial("I remember"))
     h.at(2.0); await h.loop.voice(.userPaused(afterMs: 2_000))
-    h.at(2.1); await h.loop.captureStarted(opening: opening)
+    h.at(30); await h.gracePasses()
     #expect(h.spoken.isEmpty)
-    h.at(3.5); await h.gracePasses()
-    #expect(h.spoken.isEmpty, "a refused opening is dropped, not kept for later")
+    #expect(await service.requests.isEmpty)
 }
 
 @Test func aDisclosureSpeaksTheKindsTextThenTheWindDownLine() async throws {
@@ -262,15 +270,13 @@ private func disclosureText(_ kind: DisclosureKind) throws -> String {
 
 @Test func quickStoryWantsToStopSpeaksTheWindDownLine() async {
     let h = Harness(kind: .quick)
-    await h.loop.captureStarted(opening: opening)
-    await h.finishTurn()
     h.at(3); await h.loop.voice(.speechStarted(atMs: 3_000))
     h.at(9); await h.loop.voice(.userPaused(afterMs: 9_000))
     await h.loop.segmentStored(SegmentID(rawValue: "s1"))
     await h.loop.flags(Flags(disclosure: .none, wantsToStop: true, wantsToChangeSubject: false), segment: SegmentID(rawValue: "s1"))
     h.at(10); await h.loop.arc(.offerWrapUp(.wantsToStop), stage: .windDown)
     #expect(h.spoken.last == TurnDraft(kind: .earlyWindDown, source: .fixed, text: FixedTurns.earlyWindDown))
-    #expect(h.spokenKinds == [.opening, .earlyWindDown])
+    #expect(h.spokenKinds == [.earlyWindDown])
 }
 
 @Test func aWrapUpWithNoCheckIsNotSpoken() async {
@@ -287,8 +293,7 @@ private func disclosureText(_ kind: DisclosureKind) throws -> String {
     let states = Task { await h.loop.states.first { _ in true } }
     await h.loop.setQuiet(true)
     #expect(await states.value == InterviewerState(isQuiet: true))
-    await h.loop.captureStarted(opening: opening)
-    #expect(h.spoken.isEmpty, "quiet holds the opening")
+    #expect(h.spoken.isEmpty)
     h.at(10); await h.loop.arc(.showDisclosureCard(.present), stage: .windDown)
     #expect(h.spoken.map(\.text) == [try disclosureText(.present)])
     await h.finishTurn()
@@ -303,7 +308,6 @@ private func disclosureText(_ kind: DisclosureKind) throws -> String {
     h.at(8); await h.loop.voice(.userPaused(afterMs: 8_000))
     h.at(10); await h.gracePasses()
     await h.finishTurn()
-    await h.loop.captureStarted(opening: opening)
     #expect(h.spoken.isEmpty)
 }
 
@@ -355,7 +359,6 @@ private func disclosureText(_ kind: DisclosureKind) throws -> String {
 @Test func nothingIsOfferedWhilePaused() async throws {
     let h = Harness()
     await h.loop.voice(.paused)
-    await h.loop.captureStarted(opening: opening)
     h.at(10); await h.loop.arc(.showDisclosureCard(.past), stage: .windDown)
     h.at(11); await h.loop.voice(.userPaused(afterMs: 11_000))
     h.at(13); await h.gracePasses()
@@ -363,7 +366,7 @@ private func disclosureText(_ kind: DisclosureKind) throws -> String {
     #expect(h.spoken.isEmpty && h.refused.isEmpty)
     h.at(20); await h.loop.voice(.resumed)
     await h.finishTurn()
-    #expect(h.spokenKinds == [.disclosure, .earlyWindDown], "the opening is now or never")
+    #expect(h.spokenKinds == [.disclosure, .earlyWindDown])
 }
 
 @Test func aTurnCutAfterItStartedIsNotRespoken() async throws {
@@ -435,24 +438,27 @@ private func disclosureText(_ kind: DisclosureKind) throws -> String {
     #expect(h.spoken.map(\.text) == [past, past, past, past], "three pause cuts are not voice failures")
 }
 
-@Test func aDroppedOpeningDoesNotBlockTheDisclosure() async throws {
-    let h = Harness()
-    await h.loop.captureStarted(opening: opening)
+@Test func anUnstartedReflectionDoesNotReplayAfterResume() async {
+    let h = Harness(service: TestInterviewer([.success(reflection("The old garage."))]))
+    await h.story("s1", bees, from: 2, pause: 8)
+    h.at(9.5); await h.gracePasses(expecting: 2)
     await h.cutBeforeStart()
     await h.loop.voice(.paused)
-    h.at(10); await h.loop.arc(.showDisclosureCard(.past), stage: .windDown)
     h.at(20); await h.loop.voice(.resumed)
-    #expect(h.spokenKinds == [.opening, .disclosure] && h.refused.isEmpty)
+    #expect(h.spokenKinds == [.reflection])
+    await h.loop.arc(.showDisclosureCard(.past), stage: .windDown)
+    #expect(h.spokenKinds == [.reflection, .disclosure])
 }
 
-@Test func aRefusedOpeningIsNotRequeued() async throws {
-    let h = Harness()
+@Test func aRefusedReflectionDoesNotWaitForAnotherChance() async {
+    let h = Harness(service: TestInterviewer([.success(reflection("The old garage."))]))
     h.refuses(true)
-    await h.loop.captureStarted(opening: opening)
+    await h.story("s1", bees, from: 2, pause: 8)
+    h.at(9.5); await h.gracePasses(expecting: 2)
     h.refuses(false)
-    h.at(10); await h.loop.arc(.showDisclosureCard(.past), stage: .windDown)
-    #expect(h.refused.map(\.kind) == [.opening])
-    #expect(h.spokenKinds == [.disclosure])
+    h.at(10); await h.loop.voice(.resumed)
+    #expect(h.refused.map(\.kind) == [.reflection])
+    #expect(h.spoken.isEmpty)
 }
 
 @Test func aPartialAfterThePauseDoesNotStrandTheDisclosure() async throws {
@@ -481,8 +487,6 @@ private func disclosureText(_ kind: DisclosureKind) throws -> String {
 @Test func aReflectionFollowsAClosedSegmentAfterTheGrace() async {
     let service = TestInterviewer([.success(reflection("Bees behind the old garage."))])
     let h = Harness(service: service)
-    await h.loop.captureStarted(opening: opening)
-    await h.finishTurn()
     await h.story("s1", bees, from: 2, pause: 8)
     #expect(await service.requests.isEmpty, "the grace has not passed")
     h.at(9.5); await h.gracePasses(expecting: 2)
@@ -502,7 +506,7 @@ private func disclosureText(_ kind: DisclosureKind) throws -> String {
     h.at(10.8); await service.answer(.success(reflection("Bees behind the old garage.")))
     await h.loop.callSettled()
     #expect(h.spoken.isEmpty)
-    #expect(h.log == ["[interviewer] 1300 ms reflection", "[interviewer] dropped a reflection turn: stale"])
+    #expect(h.log == ["[interviewer] 1300 ms dropped: stale"])
     h.at(12); await h.gracePasses()
     #expect(h.spoken.isEmpty, "a dropped reply does not come back")
 }
@@ -523,18 +527,16 @@ private func disclosureText(_ kind: DisclosureKind) throws -> String {
 
 @Test func noKeyMeansNoCallsAndNoSpokenWrapUp() async throws {
     let h = Harness(service: nil)
-    await h.loop.captureStarted(opening: opening)
-    await h.finishTurn()
     await h.story("s1", bees, from: 2, pause: 8)
     h.at(9.5); await h.gracePasses()
     h.at(1800); await h.loop.arc(.offerWrapUp(.plannedLength), stage: .windDown)
     h.at(1801); await h.loop.voice(.userPaused(afterMs: 1_801_000))
     h.at(1803); await h.gracePasses()
-    #expect(h.spokenKinds == [.opening])
+    #expect(h.spokenKinds.isEmpty)
     #expect(h.contextCount.current == 0 && h.log.isEmpty)
     h.at(1810); await h.loop.arc(.showDisclosureCard(.past), stage: .windDown)
     await h.finishTurn()
-    #expect(h.spokenKinds == [.opening, .disclosure, .earlyWindDown], "the arc's answer still plays")
+    #expect(h.spokenKinds == [.disclosure, .earlyWindDown], "the arc's answer still plays")
 }
 
 @Test func theWrapUpWaitsForACleanCheck() async {
@@ -572,14 +574,14 @@ private func disclosureText(_ kind: DisclosureKind) throws -> String {
     #expect(h.spoken.isEmpty)
 }
 
-@Test func aboutTheAppSpeaksTheFixedLine() async {
+@Test func aboutTheAppIsNotAReflection() async {
     let reply = InterviewerReply(kind: .reflection, text: "I record things.", askedAboutApp: true, disclosure: .none, wantsToStop: false)
     let service = TestInterviewer([.success(reply)])
     let h = Harness(service: service)
     await h.story("s1", "what is this app anyway", from: 2, pause: 8)
     h.at(9.5); await h.gracePasses(expecting: 2)
-    #expect(h.spoken == [TurnDraft(kind: .aboutApp, source: .fixed, text: FixedTurns.aboutTheApp)], "never the model's text")
-    #expect(h.log == ["[interviewer] 0 ms aboutApp"])
+    #expect(h.spoken.isEmpty, "do not substitute an unrequested conversational turn")
+    #expect(await service.requests.count == 1)
 }
 
 @Test func aTurnThatFailsACheckIsDropped() async {
@@ -594,12 +596,10 @@ private func disclosureText(_ kind: DisclosureKind) throws -> String {
 @Test func noCallInAQuickStory() async {
     let service = TestInterviewer([.success(reflection("Bees behind the old garage."))])
     let h = Harness(kind: .quick, service: service)
-    await h.loop.captureStarted(opening: opening)
-    await h.finishTurn()
     await h.story("s1", bees, from: 2, pause: 8)
     h.at(9.5); await h.gracePasses(expecting: 2)
     #expect(await service.requests.isEmpty)
-    #expect(h.spokenKinds == [.opening])
+    #expect(h.spokenKinds.isEmpty)
 }
 
 @Test func noCallWhenQuiet() async {
@@ -615,16 +615,14 @@ private func disclosureText(_ kind: DisclosureKind) throws -> String {
 @Test func aDisclosureSegmentWithASlowFlagGetsNoModelTurn() async throws {
     let service = TestInterviewer([.success(reflection("Bees behind the old garage.", disclosure: .past))])
     let h = Harness(service: service)
-    await h.loop.captureStarted(opening: opening)
-    await h.finishTurn()
     let s1 = await h.story("s1", bees, from: 2, pause: 8)
     h.at(9.5); await h.gracePasses(expecting: 2)
-    #expect(h.spokenKinds == [.opening], "the check says past: no model turn, before any flag")
+    #expect(h.spokenKinds.isEmpty, "the check says past: no model turn, before any flag")
     #expect(h.log == ["[interviewer] 0 ms dropped: check not clean"])
     h.at(14.5); await h.loop.flags(pastFlags, segment: s1)
     await h.loop.arc(.showDisclosureCard(.past), stage: .windDown)
     await h.finishTurn(); await h.finishTurn()
-    #expect(h.spoken.map(\.text) == [opening, try disclosureText(.past), FixedTurns.earlyWindDown])
+    #expect(h.spoken.map(\.text) == [try disclosureText(.past), FixedTurns.earlyWindDown])
     #expect(!h.spoken.contains { $0.source == .model })
 }
 
@@ -918,8 +916,6 @@ private func wrapUpInsideTheGrace(_ h: Harness) async {
 
 @Test func aWindDownLineThatFinishedBeforeTheCutIsNotSaidTwice() async throws {
     let h = Harness(kind: .quick)
-    await h.loop.captureStarted(opening: opening)
-    await h.finishTurn()
     h.at(3); await h.loop.voice(.speechStarted(atMs: 3_000))
     h.at(9); await h.loop.voice(.userPaused(afterMs: 9_000))
     let s1 = await h.store("s1", bees)
@@ -933,19 +929,257 @@ private func wrapUpInsideTheGrace(_ h: Harness) async {
     await h.loop.voice(.turnEnded(line, atMs: 11_900, interrupted: false))
     await h.finishTurn()
     await h.finishTurn()
-    #expect(h.spoken.map(\.text) == [opening, FixedTurns.earlyWindDown, try disclosureText(.past)])
+    #expect(h.spoken.map(\.text) == [FixedTurns.earlyWindDown, try disclosureText(.past)])
 }
 
-@Test func aSegmentStoredWhileATurnPlaysIsAskedAboutWhenTheTurnEnds() async {
-    let service = TestInterviewer([.success(reflection("Bees behind the old garage."))])
+@Test func aSegmentStoredWhileATurnPlaysGetsItsSafetyCheckAfterTheCut() async {
+    let service = TestInterviewer([.success(reflection("The old garage.")), .success(noTurn)])
     let h = Harness(service: service)
-    await h.loop.captureStarted(opening: opening)
+    await h.story("s1", bees, from: 2, pause: 8)
+    h.at(9.5); await h.gracePasses(expecting: 2)
     let playing = InterviewerTurnID()
-    await h.loop.voice(.turnStarted(playing, atMs: 0))
+    await h.loop.voice(.turnStarted(playing, atMs: 9_500))
+    await h.story("s2", "the house had a blue door", from: 10, pause: 11)
+    h.at(12.5); await h.wakes(expecting: 2)
+    #expect(await service.askedAbout == [bees], "a turn is playing")
+    #expect(h.cuts == 1)
+    await h.loop.voice(.turnEnded(playing, atMs: 12_600, interrupted: true))
+    await h.loop.callSettled()
+    #expect(await service.askedAbout == [bees, "the house had a blue door"])
+    #expect(h.spokenKinds == [.reflection])
+}
+
+
+// MARK: Quiet recording
+
+@Test func onlyTheFirstSpokenEchoSurvivesAndTheNextSafetyCheckStillRuns() async {
+    let service = TestInterviewer([.success(reflection("Behind the old garage.")),
+                                   .success(reflection("A blue door.")),
+                                   .success(reflection("A red one.", disclosure: .past))])
+    let h = Harness(service: service)
+    await h.story("s1", bees, from: 2, pause: 8)
+    h.at(9.5); await h.gracePasses(expecting: 2)
+    await h.finishTurn()
+    await h.story("s2", "the house had a blue door", from: 11, pause: 14)
+    h.at(15.5); await h.gracePasses(expecting: 2)
+    await h.story("s3", "it used to be a red one", from: 19, pause: 22)
+    h.at(23.5); await h.gracePasses(expecting: 2)
+    #expect(await service.requests.count == 3)
+    #expect(h.spoken.map(\.text) == ["Behind the old garage."])
+    await h.loop.setQuiet(true)
+    let state = await h.loop.states.first { _ in true }
+    #expect(state?.suppressesCues == true, "the late disclosure still closes the screen cue path")
+}
+
+@Test func anUnfinishedThoughtOrAQuestionOnlyGetsChecked() async {
+    for fragment in ["we kept bees and", "my grandmother, I mean…", "Where did I put that?"] {
+        let service = TestInterviewer([.success(reflection("We kept bees."))])
+        let h = Harness(service: service)
+        await h.story("s1", fragment, from: 2, pause: 8)
+        h.at(9.5); await h.gracePasses(expecting: 2)
+        #expect(await service.askedAbout == [fragment])
+        #expect(h.spoken.isEmpty)
+        #expect(h.log == ["[interviewer] 0 ms check only"])
+    }
+}
+
+@Test func aModelQuestionIsNeverReadAloudOrCountedAsAReflection() async {
+    let question = InterviewerReply(kind: .question, text: "The old garage?", askedAboutApp: false,
+                                    disclosure: .none, wantsToStop: false)
+    let service = TestInterviewer([.success(question), .success(reflection("A blue door."))])
+    let h = Harness(service: service)
+    await h.story("s1", bees, from: 2, pause: 8)
+    h.at(9.5); await h.gracePasses(expecting: 2)
+    #expect(h.spoken.isEmpty)
+    await h.story("s2", "the house had a blue door", from: 11, pause: 14)
+    h.at(15.5); await h.gracePasses(expecting: 2)
+    #expect(h.spoken == [TurnDraft(kind: .reflection, source: .model, text: "A blue door.")])
+}
+
+@Test func newSpeechOrTranscriptInTheSameClockTickInvalidatesTheReply() async {
+    let correction = TranscriptResult(text: "actually no", words: [], range: MsRange(start: 8_500, end: 9_500), isFinal: true)
+    for event in [VoiceEvent.transcriptPartial("and"), .speechStarted(atMs: 9_500), .transcriptFinal(correction)] {
+        let service = TestInterviewer()
+        let h = Harness(service: service)
+        await h.story("s1", bees, from: 2, pause: 8)
+        h.at(9.5); await h.wakes(expecting: 2)
+        await h.loop.voice(event)
+        await h.loop.voice(.userPaused(afterMs: 9_500))
+        h.at(11.0)
+        await service.answer(.success(reflection("The old garage.")))
+        await h.loop.callSettled()
+        await h.gracePasses()
+        #expect(h.spoken.isEmpty, "a pause without a new segment cannot revive an invalidated reply")
+    }
+}
+
+@Test func aFinalBeforeStorageCompletesTheThoughtButANewFinalCutsAPlayingReflection() async {
+    let h = Harness(service: TestInterviewer([.success(reflection("The old garage."))]))
+    h.at(2); await h.loop.voice(.speechStarted(atMs: 2_000))
+    h.at(8); await h.loop.voice(.userPaused(afterMs: 8_000))
+    await h.loop.voice(.transcriptFinal(TranscriptResult(text: bees, words: [],
+                                                       range: MsRange(start: 2_000, end: 8_000), isFinal: true)))
+    await h.store("s1", bees)
+    h.at(9.5); await h.gracePasses(expecting: 2)
+    #expect(h.spokenKinds == [.reflection])
+    await h.loop.voice(.turnStarted(InterviewerTurnID(), atMs: 9_500))
+    let range = MsRange(start: 9_500, end: 10_000)
+    await h.loop.voice(.transcriptFinal(TranscriptResult(text: "the old", words: [], range: range, isFinal: true)))
+    #expect(h.cuts == 0, "the app's own echo does not interrupt playback")
+    let correction = TranscribedWord(text: "actually", range: range)
+    await h.loop.voice(.transcriptFinal(TranscriptResult(text: "", words: [correction], range: range, isFinal: true)))
+    #expect(h.cuts == 1)
+}
+
+@Test func leavingAndReturningToTheRecordingDiscardsAnyOutstandingWords() async {
+    for event in [VoiceEvent.paused, .interrupted, .heard(.quiet), .captureEnded(throughMs: 9_500), .transcriptionUnavailable] {
+        let service = TestInterviewer()
+        let h = Harness(service: service)
+        await h.story("s1", bees, from: 2, pause: 8)
+        h.at(9.5); await h.wakes(expecting: 2)
+        if event == .heard(.quiet) {
+            await h.loop.setQuiet(true)
+            await h.loop.setQuiet(false)
+        } else {
+            await h.loop.voice(event)
+            if event == .paused || event == .interrupted { await h.loop.voice(.resumed) }
+        }
+        h.at(15)
+        await service.answer(.success(reflection("The old garage.")))
+        await h.loop.callSettled()
+        #expect(h.spoken.isEmpty)
+    }
+}
+
+@Test func partialDuringTheGraceAllowsOnlyTheSafetyCheck() async {
+    let service = TestInterviewer([.success(reflection("The old garage."))])
+    let h = Harness(service: service)
+    await h.story("s1", bees, from: 2, pause: 8)
+    h.at(8.1); await h.loop.voice(.transcriptPartial("and"))
+    h.at(9.5); await h.gracePasses(expecting: 2)
+    #expect(await service.requests.count == 1)
+    #expect(h.spoken.isEmpty)
+}
+
+@Test func newWordsInvalidateAReflectionWaitingForAnEarlierFailedCheck() async {
+    let correction = TranscriptResult(text: "actually no", words: [], range: MsRange(start: 12_500, end: 13_500), isFinal: true)
+    for event in [VoiceEvent.transcriptPartial("and then"), .transcriptFinal(correction)] {
+        let service = TestInterviewer([.failure(.network("offline")), .success(reflection("The old garage."))])
+        let h = Harness(service: service)
+        let first = await h.story("s1", "I used to garden", from: 2, pause: 8)
+        h.at(9.5); await h.gracePasses(expecting: 2)
+        await h.story("s2", bees, from: 10, pause: 12)
+        h.at(13.5); await h.gracePasses(expecting: 2)
+        await h.loop.voice(event)
+        h.at(16); await h.loop.extracted(first)
+        #expect(h.spoken.isEmpty)
+        await h.loop.setQuiet(true)
+        let state = await h.loop.states.first { _ in true }
+        #expect(state?.suppressesCues == false, "a missing check alone does not bar a requested local cue")
+    }
+}
+
+@Test func aBoundarySilencesBothAuthoredCuesAndReflections() async {
+    let service = TestInterviewer([.success(reflection("That part alone.")), .success(reflection("The old garage."))])
+    let h = Harness(service: service)
+    await h.story("s1", "Can we leave that part alone?", from: 2, pause: 8)
+    h.at(9.5); await h.gracePasses(expecting: 2)
+    await h.story("s2", bees, from: 10, pause: 12)
+    h.at(13.5); await h.gracePasses(expecting: 2)
+    #expect(h.spoken.isEmpty)
+    await h.loop.setQuiet(true)
+    let state = await h.loop.states.first { _ in true }
+    #expect(state?.suppressesCues == true)
+}
+
+@Test func aLateDisclosureAfterAQuietToggleStillBlocksCues() async {
+    let service = TestInterviewer()
+    let h = Harness(service: service)
     await h.story("s1", bees, from: 2, pause: 8)
     h.at(9.5); await h.wakes(expecting: 2)
-    #expect(await service.requests.isEmpty, "a turn is playing")
-    await h.loop.voice(.turnEnded(playing, atMs: 9_600, interrupted: false))
+    await h.loop.setQuiet(true)
+    await h.loop.setQuiet(false)
+    var events = h.loop.states.makeAsyncIterator()
+    _ = await events.next()
+    _ = await events.next()
+    await service.answer(.success(reflection("The old garage.", disclosure: .past)))
     await h.loop.callSettled()
+    await h.loop.setQuiet(true)
+    let state = await events.next()
+    #expect(state == InterviewerState(isQuiet: false, suppressesCues: true))
+    #expect(h.spoken.isEmpty)
+}
+
+@Test func aRestrictiveCheckStillReachesTheScreenAfterTranscriptionStops() async {
+    let service = TestInterviewer()
+    let h = Harness(service: service)
+    await h.story("s1", bees, from: 2, pause: 8)
+    h.at(9.5); await h.wakes(expecting: 2)
+    await h.loop.voice(.transcriptionUnavailable)
+    await service.answer(.success(reflection("The old garage.", disclosure: .past)))
+    await h.loop.callSettled()
+    await h.loop.setQuiet(true)
+    let first = await h.loop.states.first { _ in true }
+    #expect(first == InterviewerState(isQuiet: false, suppressesCues: true))
+    #expect(h.spoken.isEmpty)
+}
+
+@Test func aShortEchoCannotRemoveNegationOrDoubt() async {
+    for story in ["I never liked school.", "I didn’t say I liked school.", "Maybe I liked school.",
+                  "I could have liked school.", "She may’ve liked school.", "She might’ve liked school."] {
+        let service = TestInterviewer([.success(reflection("Liked school."))])
+        let h = Harness(service: service)
+        await h.story("s1", story, from: 2, pause: 8)
+        h.at(9.5); await h.gracePasses(expecting: 2)
+        #expect(await service.askedAbout == [story])
+        #expect(h.spoken.isEmpty)
+    }
+}
+
+@Test func onlyShortEchoesOfTheNewestThoughtCanBecomeReflections() {
+    for text in ["An invented idea.", "The old garage?", "old", "We kept bees behind the old garage.", "a blue door"] {
+        let checked = TurnChecks.reflection(reflection(text), newest: bees, sessionWords: ["a blue door", bees])
+        guard case .dropped = checked else {
+            Issue.record("A non-echo reached the voice.")
+            continue
+        }
+    }
+}
+
+@Test func requestingAnInlineCueInvalidatesThePendingReflection() async {
+    let service = TestInterviewer()
+    let h = Harness(service: service)
+    await h.story("s1", bees, from: 2, pause: 8)
+    h.at(9.5); await h.wakes(expecting: 2)
+    await h.loop.requestedCue()
+    await service.answer(.success(reflection("The old garage.")))
+    await h.loop.callSettled()
+    #expect(h.spoken.isEmpty)
     #expect(await service.askedAbout == [bees])
+}
+
+@Test func aShortUnstoredRefusalCancelsAResponseBeforeTheNextSegment() async {
+    let service = TestInterviewer()
+    let h = Harness(service: service)
+    await h.story("s1", bees, from: 2, pause: 8)
+    h.at(9.5); await h.wakes(expecting: 2)
+    await h.loop.declinedTopic()
+    await service.answer(.success(reflection("The old garage.")))
+    await h.loop.callSettled()
+    #expect(h.spoken.isEmpty)
+    let first = await h.loop.states.first { _ in true }
+    #expect(first?.suppressesCues == true)
+}
+
+@Test func aBoundaryInTheGraceBlocksTheNextSegmentsReflection() async {
+    let service = TestInterviewer([.success(reflection("The old garage."))])
+    let h = Harness(service: service)
+    let refusal = "Can we leave that part alone?"
+    await h.story("s1", refusal, from: 2, pause: 8)
+    await h.loop.voice(.segmentClosed(SegmentTranscript(range: MsRange(start: 2_000, end: 8_000),
+                                                       text: refusal, words: [])))
+    await h.story("s2", bees, from: 9, pause: 12)
+    h.at(13.5); await h.gracePasses(expecting: 4)
+    #expect(await service.askedAbout == [bees])
+    #expect(h.spoken.isEmpty)
 }
