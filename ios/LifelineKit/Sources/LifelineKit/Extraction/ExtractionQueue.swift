@@ -152,12 +152,13 @@ public actor ExtractionQueue {
 
     /// Explicit processing can include locally stored segments. Build the packet from
     /// scratch so no profile, other recording, saved suggestion or excluded text is sent.
-    func processSavedSegment(_ id: SegmentID) async throws {
-        guard let segment = try store.sessions.segmentToProcess(id, in: session) else { return }
+    func processSavedSegment(_ id: SegmentID) async throws -> Bool {
+        guard let segment = try store.sessions.segmentToProcess(id, in: session) else { return false }
         let packet = ContextPacketBuilder.build(segment: segment, previous: [], people: [], memories: [],
                                                 profileFreeText: nil, stage: stage)
         do {
             try await extract(segment, packet: packet, selected: segment)
+            return true
         } catch {
             try Task.checkCancellation()
             throw error

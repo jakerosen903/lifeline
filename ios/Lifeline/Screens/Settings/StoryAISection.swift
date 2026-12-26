@@ -62,7 +62,7 @@ struct StoryAISection: View {
                     .accessibilityIdentifier("settings.confirmProcessSkipped")
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Anthropic will use these transcripts to suggest memories. Audio and photos stay on your iPhone. This won’t change the setting for new recordings.")
+                Text("Anthropic will use these transcripts to suggest memories. Audio and photos stay on your iPhone. This won’t turn on AI for new recordings.")
             }
             if !ai.isBusy, let status = ai.status {
                 Text(status).font(.subheadline)

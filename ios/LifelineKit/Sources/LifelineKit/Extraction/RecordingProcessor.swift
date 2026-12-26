@@ -19,14 +19,18 @@ public struct RecordingProcessor: Sendable {
         try !store.sessions.segmentsToProcess(in: id).isEmpty
     }
 
-    public func process(_ id: SessionID) async throws {
+    /// False when all the segments were already handled or became ineligible while waiting.
+    @discardableResult
+    public func process(_ id: SessionID) async throws -> Bool {
         try Task.checkCancellation()
         let queue = ExtractionQueue(session: id, service: service, store: store, stage: "landed")
         // Stay on the caller's task through the network and the final write. No background
         // drain or durable worker is allowed to pick up this recording later.
+        var processed = false
         for segment in try store.sessions.segmentsToProcess(in: id) {
             try Task.checkCancellation()
-            try await queue.processSavedSegment(segment)
+            if try await queue.processSavedSegment(segment) { processed = true }
         }
+        return processed
     }
 }

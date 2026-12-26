@@ -100,23 +100,25 @@ final class StoryAI {
 
     private func run() async {
         var completed = 0
+        var attempted = 0
         var failures = 0
         while !pending.isEmpty {
             let id = pending.removeFirst()
             states[id] = .processing
-            status = pending.isEmpty && completed + failures == 0
+            attempted += 1
+            status = pending.isEmpty && attempted == 1
                 ? "Finding moments in your recording…"
-                : "Processing recording \(completed + failures + 1) of \(completed + failures + 1 + pending.count)…"
+                : "Processing recording \(attempted) of \(attempted + pending.count)…"
             do {
-                try await processor.process(id)
+                let processed = try await processor.process(id)
                 guard !Task.isCancelled else { return }
-                states[id] = .finished
-                completed += 1
+                states[id] = processed ? .finished : nil
+                if processed { completed += 1 }
             } catch {
                 guard !Task.isCancelled else { return }
                 let badKey = (error as? ExtractionError) == .unauthorized || (error as? ExtractionError) == .noKey
                 let message = badKey
-                    ? "Check your Anthropic API key in Settings. Your recording is saved."
+                    ? "AI for new recordings is off. Check your Anthropic API key in Settings. Your recording is saved."
                     : "Couldn’t finish finding moments. Your recording is saved. Retry in Settings."
                 states[id] = .failed(message)
                 failures += 1
@@ -130,6 +132,7 @@ final class StoryAI {
         }
         work = nil
         status = failures > 0 ? "Some recordings couldn’t be processed. You can retry the skipped ones."
+            : completed == 0 ? "No recordings were still eligible."
             : completed == 1 ? "Processed one recording." : "Processed \(completed) recordings."
         refresh()
     }
