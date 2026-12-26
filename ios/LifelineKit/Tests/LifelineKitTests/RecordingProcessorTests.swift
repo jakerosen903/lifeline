@@ -110,7 +110,7 @@ struct RecordingProcessorTests {
         let response = try #require(candidates.first { $0.kind == .flag })
         #expect(response.status == .pending)
         #expect(try store.candidates.visiblePending().isEmpty)
-        try store.candidates.setStatus(response.id, .accepted)
+        try store.candidates.acknowledgeDisclosures([response.id])
         #expect(try store.candidates.visiblePending().map(\.segmentID) == [segments[1].id])
     }
 

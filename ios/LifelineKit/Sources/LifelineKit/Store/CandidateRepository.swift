@@ -101,6 +101,21 @@ public struct CandidateRepository: Sendable {
         }
     }
 
+    /// One Okay covers exactly the pending flags on the displayed card. If any
+    /// changed or a write fails, roll back the whole acknowledgement.
+    public func acknowledgeDisclosures(_ ids: [CandidateID]) throws {
+        try db.writer.write { db in
+            for id in ids {
+                try db.execute(sql: """
+                    UPDATE candidate SET status = ?
+                    WHERE id = ? AND kind = ? AND status = ? AND rejection IS NULL
+                    """, arguments: [CandidateStatus.accepted.rawValue, id.rawValue,
+                                     CandidateKind.flag.rawValue, CandidateStatus.pending.rawValue])
+                guard db.changesCount == 1 else { throw Error.statusChanged }
+            }
+        }
+    }
+
     /// Dismisses every listed row that is still pending, in one transaction: a failure or a kill
     /// leaves every row as it was. A row that is no longer pending (the person answered it
     /// elsewhere) is skipped, because there is nothing left to dismiss. Returns the ids dismissed.
