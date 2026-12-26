@@ -618,7 +618,8 @@ private func stagedRestore() throws -> (target: Root, documents: URL) {
         let original = tmp.appending(path: "picked.lifeline")
         try Data("invalid".utf8).write(to: original)
         #expect(throws: Backup.Error.notAnArchive) { try Backup.RestoreSelection(copying: original, in: tmp) }
-        #expect(try archives(in: tmp) == [original])
+        #expect(try fm.contentsOfDirectory(atPath: tmp.path) == [original.lastPathComponent])
+        #expect(try Data(contentsOf: original) == Data("invalid".utf8))
 
         let source = try Root(sessions: 1, memories: 1)
         let manifest = try Backup.export(root: source.url, appVersion: "1.0", to: original, database: source.db)
@@ -626,7 +627,7 @@ private func stagedRestore() throws -> (target: Root, documents: URL) {
         #expect(selection?.manifest == manifest)
         #expect(try archives(in: tmp).count == 2)
         selection = nil
-        #expect(try archives(in: tmp) == [original])
+        #expect(try fm.contentsOfDirectory(atPath: tmp.path) == [original.lastPathComponent])
         #expect(try Backup.inspect(original) == manifest)
     }
 
