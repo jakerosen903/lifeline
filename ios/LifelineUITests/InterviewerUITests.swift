@@ -43,25 +43,38 @@ final class InterviewerUITests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(1))
     }
 
-    /// A quick story with nothing heavy: the opening is the only turn. It is stored, but the Listen view
-    /// does not repeat it under the prompt, which already shows it.
     @MainActor
-    func testTheOpeningIsStoredButNotRepeatedOnTheListenView() {
+    private func assertOnlyTheSpeakerWasRecorded(_ app: XCUIApplication) {
+        openSessionDetail(app)
+        // The list is lazy: look for a turn at every scroll position down to the person's words.
+        let words = app.descendants(matching: .any).matching(identifier: "detail.segment")
+            .matching(NSPredicate(format: "label CONTAINS %@", "climbed it in 1998")).firstMatch
+        for _ in 0..<6 where !words.exists {
+            XCTAssertFalse(app.staticTexts["transcript.turn"].exists, "no turn is kept")
+            app.swipeUp()
+        }
+        XCTAssertTrue(words.waitForExistence(timeout: 2), "the person's words are kept")
+        XCTAssertFalse(app.staticTexts["transcript.turn"].exists, "no turn is kept, not even the opening")
+    }
+
+    /// Even when voice is enabled, the selected opener is a reading aid.
+    @MainActor
+    func testAChosenOpeningIsNeverSpokenOrStoredAsATurn() {
         let app = launchToTimeline(arguments: ["-uiTesting-speaks"])
         app.previewQuestion()
+        let opening = app.staticTexts["question.preview"].label
         app.recordPreview()
-        let prompt = app.staticTexts["session.prompt"]
-        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
-        let opening = prompt.label
-        // Two segments in, the opening has long been played and stored.
-        XCTAssertTrue(app.staticTexts["session.count"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["session.count"].wait(for: \.label, toEqual: "2 possible memories", timeout: 15))
-        XCTAssertFalse(app.staticTexts["session.turn"].exists, "the opening is not shown as a turn")
-        XCTAssertEqual(app.staticTexts["session.listenCopy"].label, "Take your time. Pauses are fine. I'll stay quiet while you talk.")
+        app.waitForSampleSpeech()
+        XCTAssertFalse(app.staticTexts["session.turn"].exists)
+        XCTAssertFalse(app.staticTexts["session.prompt"].exists)
+        let show = app.buttons["session.showQuestion"]
+        XCTAssertTrue(app.waitHittable(show, timeout: 5))
+        show.tap()
+        XCTAssertTrue(app.waitForLabel(app.staticTexts["session.prompt"], opening))
+        XCTAssertEqual(app.staticTexts["session.listenCopy"].label, "Take your time. There’s no need to fill the silence.")
         app.finishSession()
 
-        openSessionDetail(app)
-        XCTAssertTrue(app.reveal(text(app, "transcript.turn", opening)), "the opening is kept with the session")
+        assertOnlyTheSpeakerWasRecorded(app)
     }
 
     /// The scripted extractor flags the second segment as a past disclosure. The card shows its fixed
@@ -75,6 +88,7 @@ final class InterviewerUITests: XCTestCase {
         let turn = text(app, "session.turn", Self.earlyWindDown)
         XCTAssertTrue(turn.waitForExistence(timeout: 10), "the Listen view shows the newest turn")
         app.buttons["session.disclosureOkay"].tap()
+        XCTAssertFalse(app.buttons["session.nudge"].exists, "dismissing the disclosure keeps questions off")
         app.finishSession()
 
         openSessionDetail(app)
@@ -118,19 +132,19 @@ final class InterviewerUITests: XCTestCase {
     }
 
     /// One tap makes the interviewer quiet, one tap asks it back; the label follows the interviewer's own
-    /// state, and nothing is said while quiet. That turns come back after "Ask me again" is tested with PR 3's reflections.
+    /// state, and nothing is said while quiet. That turns come back after "Resume voice" is tested with PR 3's reflections.
     @MainActor
-    func testQuietTogglesWithAskMeAgainAndNothingIsSaidWhileQuiet() {
+    func testQuietTogglesWithResumeVoiceAndNothingIsSaidWhileQuiet() {
         let app = launchToTimeline(arguments: ["-uiTesting-speaks"])
         app.startSession(review: false)
         let quiet = app.buttons["session.quiet"]
         XCTAssertTrue(quiet.waitForExistence(timeout: 5), "the Listen view offers Quiet while the app may speak")
         XCTAssertEqual(quiet.label, "Quiet")
         quiet.tap()
-        XCTAssertTrue(quiet.wait(for: \.label, toEqual: "Ask me again", timeout: 5), "the interviewer is quiet")
-        XCTAssertTrue(app.staticTexts["session.count"].wait(for: \.label, toEqual: "2 possible memories", timeout: 15))
+        XCTAssertTrue(quiet.wait(for: \.label, toEqual: "Resume voice", timeout: 5), "the interviewer is quiet")
+        app.waitForSampleSpeech()
         XCTAssertFalse(app.staticTexts["session.turn"].exists, "nothing is said while quiet")
-        XCTAssertEqual(quiet.label, "Ask me again", "quiet lasts until the person asks again")
+        XCTAssertEqual(quiet.label, "Resume voice", "quiet lasts until the person asks again")
         quiet.tap()
         XCTAssertTrue(quiet.wait(for: \.label, toEqual: "Quiet", timeout: 5), "the interviewer may speak again")
         app.finishSession()
@@ -147,7 +161,7 @@ final class InterviewerUITests: XCTestCase {
         XCTAssertTrue(text(app, "session.turn", Self.spokenPastDisclosure).waitForExistence(timeout: 15), "the disclosure text plays")
         let quiet = app.buttons["session.quiet"]
         quiet.tap()
-        XCTAssertTrue(quiet.wait(for: \.label, toEqual: "Ask me again", timeout: 5))
+        XCTAssertTrue(quiet.wait(for: \.label, toEqual: "Resume voice", timeout: 5))
         XCTAssertTrue(app.any("session.disclosure").exists, "the card stays")
         XCTAssertTrue(text(app, "session.turn", Self.earlyWindDown).waitForExistence(timeout: 10), "the wind-down line is spoken while quiet")
         RunLoop.current.run(until: Date().addingTimeInterval(3))
@@ -176,22 +190,12 @@ final class InterviewerUITests: XCTestCase {
         app.buttons["settings.done"].tap()
 
         app.startSession(review: false)
-        XCTAssertTrue(app.staticTexts["session.count"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["session.count"].wait(for: \.label, toEqual: "2 possible memories", timeout: 15))
+        app.waitForSampleSpeech()
         XCTAssertFalse(app.buttons["session.quiet"].exists, "no Quiet control when the app does not speak")
-        XCTAssertEqual(app.staticTexts["session.listenCopy"].label, "Take your time. Pauses are fine. I'm only listening.")
+        XCTAssertEqual(app.staticTexts["session.listenCopy"].label, "Take your time. There’s no need to fill the silence.")
         app.finishSession()
 
-        openSessionDetail(app)
-        // The list is lazy: look for a turn at every scroll position down to the person's words.
-        let words = app.descendants(matching: .any).matching(identifier: "detail.segment")
-            .matching(NSPredicate(format: "label CONTAINS %@", "climbed it in 1998")).firstMatch
-        for _ in 0..<6 where !words.exists {
-            XCTAssertFalse(app.staticTexts["transcript.turn"].exists, "no turn is kept")
-            app.swipeUp()
-        }
-        XCTAssertTrue(words.waitForExistence(timeout: 2), "the person's words are kept")
-        XCTAssertFalse(app.staticTexts["transcript.turn"].exists, "no turn is kept, not even the opening")
+        assertOnlyTheSpeakerWasRecorded(app)
     }
 
     /// Settling in, the scripted interviewer reflects the newest segment's last four words after a clean check.
@@ -199,24 +203,23 @@ final class InterviewerUITests: XCTestCase {
     /// (0.3 s) and its partial's hold on the floor (1 s from 2.5 s) have passed by about 3.6 s, and the
     /// reflection (4 words, 0.6 s) plays to its end long before the second segment starts at about 5.8 s.
     /// With the 0.8 s script, each next segment starts inside the partial's hold and makes the reply stale.
-    /// The Listen view shows the first reflection only until the next one, so its words are checked in the
-    /// stored transcript; on the Listen view, a turn stays once one has played.
+    /// A second segment can still be checked for safety. It cannot get a second spoken reflection.
     @MainActor
     func testSettleInShowsAReflectionAfterAScriptedSegment() {
         let app = launchToTimeline(arguments: ["-uiTesting-speaks", "-uiTesting-slow"])
         app.startSettleIn()
-        XCTAssertTrue(app.staticTexts["session.turn"].waitForExistence(timeout: 15), "the Listen view shows a reflection")
+        XCTAssertTrue(text(app, "session.turn", "Before Maya climbed it").waitForExistence(timeout: 15))
+        app.waitForSampleSpeech()
         app.finishSession()
 
         openSessionDetail(app)
         XCTAssertTrue(app.reveal(text(app, "transcript.turn", "Before Maya climbed it")), "the first story is reflected in its own words")
+        XCTAssertFalse(text(app, "transcript.turn", "In 1998 every summer").exists)
     }
 
-    /// At the planned length (8 s under UI testing) the arc winds down, and the wrap-up waits for a check
-    /// of a segment stored after the last turn. Slow script: the second segment's reflection plays at about
-    /// 7 s; the planned length fires between 8 and 9 s on the arc's one-second tick; the third segment pauses
-    /// at about 10 s, its check-only call goes out after the 0.3 s grace, and the wrap-up is spoken then.
-    /// The margin is the planned length firing before about 10.3 s, when the third segment is asked about.
+    /// At the planned length (8 s under UI testing), a clean check on a segment after
+    /// the last turn permits the wrap-up. The second segment may already have cleared
+    /// that check when the clock ticks, or the next pause can supply it.
     @MainActor
     func testTheWrapUpIsSpokenAtThePlannedLength() {
         let app = launchToTimeline(arguments: ["-uiTesting-speaks", "-uiTesting-slow"])

@@ -222,6 +222,11 @@ public actor SessionRecorder {
         session = row
     }
 
+    /// Polled by the live timer only. No transcript or per-buffer UI events are needed.
+    public var capturedMs: Milliseconds {
+        get async { await voice.capturedMs }
+    }
+
     public func pause() async throws {
         guard state.capturePhase == .recording, stopping == nil else { return }
         try await voice.pause()
@@ -291,6 +296,9 @@ public actor SessionRecorder {
             if stopping == nil { state.capturePhase = .paused }
             state.isSpeaking = false
         case .resumed:
+            // A short utterance abandoned on pause may never get a final. Only its
+            // provisional words are stale. Keep finalized speech and accept late finals.
+            state.partial = ""
             if stopping == nil { state.capturePhase = .recording }
         case .failed(let message):
             writeFailed = true

@@ -2,6 +2,14 @@
 
 One entry per decision. Newest first. Status is Decided, Open, or Superseded.
 
+## 2026-12-26 · Let a recording stay quiet
+
+**Status** Proposed for the local beta. See [quiet recording](specs/2026-12-26-quiet-recording.md).
+
+The storyteller decides when to see another question. Fold the opening after speech starts. Keep elapsed audio time, Pause and Finish visible. A silence of any length must not pick a question. Keep live review behind an explicit action in the transcript. The saved story retains the usual review tools.
+
+**If recognition stops during a recording, spoken output stops too.** The storyteller must be able to interrupt the app by speaking. The recorder already requires working recognition for every spoken turn. Discard queued speech, including fixed lines, and never replay it on resume. Keep recording. The session still handles late extraction flags and shows the full fixed disclosure card and help link in Listen and Transcript. Wrap-up and stop requests still offer Finish and Keep going on screen. Preserve the usual landing and never add an unspoken line to the transcript.
+
 ## 2026-12-25 · Preview a photo before recording
 
 **Status** Proposed for the local beta. See [photo story preview](specs/2026-12-25-photo-story-preview.md).

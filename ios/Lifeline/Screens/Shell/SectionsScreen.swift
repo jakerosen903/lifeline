@@ -54,8 +54,8 @@ struct SectionsScreen: View {
             // Pages name the bar's subject as they appear and clear it as they leave (see `sessionContext`).
             .environment(home)
             .sheet(item: Binding(get: { home.questionPreview }, set: { home.questionPreview = $0 }),
-                   onDismiss: home.questionPreviewClosed) { draft in
-                StoryQuestionSheet(home: home, draft: draft)
+                   onDismiss: home.questionPreviewClosed) { preview in
+                StoryQuestionSheet(home: home, kind: preview.kind, draft: preview.draft)
             }
             .sheet(item: Binding(get: { home.photoStart }, set: { home.photoStart = $0 }), onDismiss: home.photoStartClosed) { start in
                 PhotoStoryStartSheet(viewModel: start, pickPhotoPath: deps.pickPhotoPath)

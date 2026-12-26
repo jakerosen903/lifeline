@@ -137,7 +137,8 @@ final class SearchUITests: XCTestCase {
     @MainActor
     func testRecordingSearchCuesLocalTranscriptWithoutAutoplay() {
         let app = launchLocal()
-        app.startSession()
+        app.startSession(review: false)
+        app.openTranscript()
         let second = app.staticTexts.matching(identifier: "session.segment").matching(NSPredicate(format: "label CONTAINS '1998'")).firstMatch
         XCTAssertTrue(second.waitForExistence(timeout: 10))
         app.finishSession()
@@ -196,7 +197,8 @@ final class SearchUITests: XCTestCase {
         let none = app.staticTexts["search.recordings.none"]
         XCTAssertTrue(none.waitForExistence(timeout: 5))
         if app.keyboards.count > 0 { app.dismissSearchKeyboard() }
-        app.startSession()
+        app.startSession(review: false)
+        app.openTranscript()
         XCTAssertTrue(app.staticTexts["session.segment"].firstMatch.waitForExistence(timeout: 10))
         app.buttons["session.finish"].tap()
         let hide = app.buttons["landing.hide"]

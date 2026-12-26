@@ -115,7 +115,7 @@ final class PhotoCardUITests: XCTestCase {
     func testTheLandingSaysThePhotoGoesOnWhatYouKeep() {
         let app = XCUIApplication.launchWithPhotos()
         app.tellMayasCoversStory()
-        XCTAssertTrue(app.staticTexts["session.count"].wait(for: \.label, toEqual: "2 possible memories", timeout: 15), "the scripted segments arrived")
+        app.waitForSampleSpeech()
         app.buttons["session.finish"].tap()
         XCTAssertTrue(app.any("photoCard").waitForExistence(timeout: 15), "the landing shows the photo card")
         let pending = app.staticTexts["photoCard.pending"]
@@ -132,7 +132,7 @@ final class PhotoCardUITests: XCTestCase {
     func testAKeptMomentHoldsThePhoto() {
         let app = XCUIApplication.launchWithPhotos()
         app.tellMayasCoversStory()
-        XCTAssertTrue(app.staticTexts["session.count"].wait(for: \.label, toEqual: "2 possible memories", timeout: 15))
+        app.waitForSampleSpeech()
         app.buttons["session.finish"].tap()
         let review = app.buttons["landing.review"]
         XCTAssertTrue(app.scrollIntoView(review), "Review these moments is on the landing")
@@ -454,7 +454,7 @@ final class PhotoCardUITests: XCTestCase {
     func testMovingANameOnTheSessionsPageShowsOnTheCard() {
         let app = XCUIApplication.launchWithPhotos()
         app.tellMayasCoversStory()
-        XCTAssertTrue(app.staticTexts["session.count"].wait(for: \.label, toEqual: "2 possible memories", timeout: 15), "the scripted segments arrived")
+        app.waitForSampleSpeech()
         app.buttons["session.finish"].tap()
         let review = app.buttons["landing.review"]
         XCTAssertTrue(app.scrollIntoView(review), "Review these moments is on the landing")

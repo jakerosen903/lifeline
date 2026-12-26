@@ -110,7 +110,7 @@ struct TurnPolicyTests {
     @Test func noGatedTurnBeforeAnySegment() {
         let p = policy()
         #expect(p.decide(offer(.wrapUp), at: t(5)) == .stayQuiet(.gate))
-        #expect(p.decide(offer(.opening), at: t(0)) == .speak, "the opening is not gated")
+        #expect(p.decide(offer(.opening), at: t(0)) == .stayQuiet(.screenOnly))
     }
 
     @Test func aFailedCheckIsSilent() {
@@ -155,7 +155,9 @@ struct TurnPolicyTests {
         var p = policy()
         tellClean(&p, first, at: 0)
         p.observe(.extractorFlags(first, Flags(disclosure: .none, wantsToStop: false, wantsToChangeSubject: true)), at: t(4))
-        #expect(p.decide(offer(.aboutApp), at: t(5)) == .speak, "a change of subject is not heavy")
+        #expect(p.decide(offer(.reflection), at: t(5)) == .stayQuiet(.boundary))
+        #expect(p.suppressesCues)
+        #expect(p.decide(offer(.wrapUp), at: t(5)) == .speak, "a boundary leaves the fixed wrap-up available")
 
         var q = policy()
         tellClean(&q, first, at: 0)
@@ -173,6 +175,27 @@ struct TurnPolicyTests {
         p.observe(.userPaused, at: t(5))
         #expect(p.decide(offer(.reflection, requestedAt: 4), at: t(6.5)) == .stayQuiet(.stale))
         #expect(p.decide(offer(.reflection, requestedAt: 5.5), at: t(6.5)) == .speak)
+    }
+
+    @Test func aPartialInvalidatesTheRequestedWordsAfterTheFloorReopens() {
+        var p = policy()
+        tellClean(&p, first, at: 0)
+        p.observe(.partial, at: t(5))
+        #expect(p.decide(offer(.reflection, requestedAt: 4), at: t(8)) == .stayQuiet(.stale))
+    }
+
+    @Test func oneReflectionThenOnlyChecksAndFixedResponses() {
+        var p = policy()
+        tellClean(&p, first, at: 0)
+        #expect(p.decide(offer(.reflection), at: t(5)) == .speak)
+        #expect(p.decide(offer(.question), at: t(5)) == .stayQuiet(.screenOnly))
+        speak(&p, .reflection, at: 5)
+        tell(&p, second, at: 8, checked: false)
+        #expect(p.segmentAwaitingReply(at: t(14)) == nil)
+        #expect(p.segmentAwaitingCheck(at: t(14)) == second)
+        p.observe(.interviewerCheck(second, clean), at: t(15))
+        #expect(p.decide(offer(.reflection), at: t(16)) == .stayQuiet(.reflectionLimit))
+        #expect(p.decide(offer(.wrapUp), at: t(16)) == .speak)
     }
 
     // MARK: Rule 6
@@ -210,7 +233,7 @@ struct TurnPolicyTests {
         #expect(p.decide(offer(.question), at: t(19)) == .stayQuiet(.questionTooSoon), "two turns after")
         speak(&p, .reflection, at: 19)
         tellClean(&p, fourth, at: 21)
-        #expect(p.decide(offer(.question), at: t(26)) == .speak)
+        #expect(p.decide(offer(.question), at: t(26)) == .stayQuiet(.screenOnly))
     }
 
     @Test func theOpeningCountsAsAQuestion() {
@@ -297,16 +320,17 @@ struct TurnPolicyTests {
         p.observe(.stage(.windDown), at: t(4))
         #expect(p.decide(offer(.reflection), at: t(5)) == .stayQuiet(.windDown))
         #expect(p.decide(offer(.question), at: t(5)) == .stayQuiet(.windDown))
-        for kind in [TurnKind.wrapUp, .aboutApp, .disclosure, .earlyWindDown] {
+        #expect(p.decide(offer(.aboutApp), at: t(5)) == .stayQuiet(.screenOnly))
+        for kind in [TurnKind.wrapUp, .disclosure, .earlyWindDown] {
             #expect(p.decide(offer(kind), at: t(5)) == .speak, "\(kind)")
         }
     }
 
     // MARK: Session kinds
 
-    @Test func quickStorySpeaksOnlyOpeningDisclosureAndWindDown() {
+    @Test func quickStorySpeaksOnlyDisclosureAndWindDown() {
         var p = policy(.quick)
-        #expect(p.decide(offer(.opening), at: t(0)) == .speak)
+        #expect(p.decide(offer(.opening), at: t(0)) == .stayQuiet(.quickStory))
         tellClean(&p, first, at: 1)
         for kind in [TurnKind.reflection, .question, .wrapUp, .aboutApp] {
             #expect(p.decide(offer(kind), at: t(6)) == .stayQuiet(.quickStory), "\(kind)")

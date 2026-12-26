@@ -13,8 +13,8 @@ extension XCUIApplication {
         buttons["aboutYou.skip"].tap()
     }
 
-    /// Start a quick story and, by default, open the Transcript & memories view where the
-    /// transcript and the cards live (Listen is the quiet default).
+    /// Most card tests start from the transcript and explicitly request review.
+    /// Listening tests leave the session on its initial screen.
     func startSession(review: Bool = true) {
         XCTAssertTrue(waitHittable(buttons["home.start"], timeout: 10), "the Start button is on screen and tappable")
         buttons["home.start"].tap()
@@ -119,14 +119,34 @@ extension XCUIApplication {
         descendants(matching: .any).matching(identifier: identifier).firstMatch
     }
 
+    func openTranscript() {
+        let transcript = buttons["session.transcript"]
+        XCTAssertTrue(waitHittable(transcript, timeout: 5))
+        transcript.tap()
+        XCTAssertTrue(buttons["session.listen"].waitForExistence(timeout: 5))
+    }
+
     func openReview() {
-        let segment = segmentedControls["session.view"].buttons["Transcript & memories"]
-        if segment.waitForExistence(timeout: 3) { segment.tap() } else { buttons["Transcript & memories"].firstMatch.tap() }
+        openTranscript()
+        let review = buttons["session.reviewMemories"]
+        XCTAssertTrue(waitHittable(review, timeout: 5))
+        review.tap()
     }
 
     func openListen() {
-        let segment = segmentedControls["session.view"].buttons["Listen"]
-        if segment.waitForExistence(timeout: 3) { segment.tap() } else { buttons["Listen"].firstMatch.tap() }
+        let listen = buttons["session.listen"]
+        XCTAssertTrue(waitHittable(listen, timeout: 5))
+        listen.tap()
+        XCTAssertTrue(buttons["session.transcript"].waitForExistence(timeout: 5))
+    }
+
+    /// Wait for the second scripted segment without relying on a count of suggestions.
+    func waitForSampleSpeech(file: StaticString = #filePath, line: UInt = #line) {
+        openTranscript()
+        let words = staticTexts.matching(identifier: "session.segment")
+            .matching(NSPredicate(format: "label CONTAINS %@", "climbed it in 1998")).firstMatch
+        XCTAssertTrue(words.waitForExistence(timeout: 15), "the second segment arrived", file: file, line: line)
+        openListen()
     }
 
     // MARK: - The invented family
@@ -564,14 +584,20 @@ extension XCUIApplication {
     }
 
     /// The record bar's menu, then "Settle in".
-    func startSettleIn() {
+    func previewSettleIn() {
         let more = buttons["home.more"]
         XCTAssertTrue(waitHittable(more, timeout: 10), "the record bar's menu is on screen")
         more.tap()
         let settle = buttons["home.settleIn"]
         XCTAssertTrue(waitHittable(settle, timeout: 5), "Settle in is in the bar's menu")
         settle.tap()
-        XCTAssertTrue(buttons["session.finish"].waitForExistence(timeout: 5))
+        XCTAssertTrue(staticTexts["question.preview"].waitForExistence(timeout: 5))
+        XCTAssertFalse(buttons["session.finish"].exists)
+    }
+
+    func startSettleIn() {
+        previewSettleIn()
+        recordPreview()
     }
 }
 

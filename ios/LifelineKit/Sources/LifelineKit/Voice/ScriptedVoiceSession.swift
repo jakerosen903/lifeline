@@ -19,28 +19,49 @@ public actor ScriptedVoiceSession: VoiceSession {
 
     private let script: [SegmentTranscript]
     private let intervalMs: Int
+    private let minimumDurationMs: Int
+    private let loseRecognitionAfterScript: Bool
     private var continuation: AsyncStream<VoiceEvent>.Continuation?
     private var task: Task<Void, Never>?
     private var paused = false
+    // The test tone is written up front. Simulate its live clock independently of scripted words.
+    private var runningSince: ContinuousClock.Instant?
+    private var completedMs = 0
+    private var durationMs = 0
+    public var capturedMs: Milliseconds {
+        let delta = runningSince.map { Int((ContinuousClock.now - $0) / .milliseconds(1)) } ?? 0
+        return min(durationMs, completedMs + delta)
+    }
+
+    private func freezeClock() {
+        completedMs = capturedMs
+        runningSince = nil
+    }
     /// The end of the last scripted segment: the file clock a turn starts at.
     private var clockMs: Milliseconds = 0
     private var playing: Playing?
 
-    public init(script: [SegmentTranscript] = ScriptedVoiceSession.sampleScript, intervalMs: Int = 1_500) {
+    public init(script: [SegmentTranscript] = ScriptedVoiceSession.sampleScript, intervalMs: Int = 1_500,
+                minimumDurationMs: Int = 0, loseRecognitionAfterScript: Bool = false) {
+        self.loseRecognitionAfterScript = loseRecognitionAfterScript
+        self.minimumDurationMs = minimumDurationMs
         self.script = script
         self.intervalMs = intervalMs
     }
 
     public func start(writingTo audioURL: URL) async throws -> AsyncStream<VoiceEvent> {
         // Leave several seconds after a midpoint seek even when there are no words.
-        let duration = script.last.map { $0.range.end + 1_000 } ?? 8_000
+        let duration = max(minimumDurationMs, script.last.map { $0.range.end + 1_000 } ?? 8_000)
         try await Self.writeTone(to: audioURL, durationMs: duration)
         let (stream, c) = AsyncStream<VoiceEvent>.makeStream()
         continuation = c
+        durationMs = duration
+        completedMs = 100
+        runningSince = .now
         c.yield(.firstWrite(throughMs: 100))
         c.yield(self.script.isEmpty ? .transcriptionUnavailable : .transcriptionReady)
         let script = self.script, intervalMs = self.intervalMs
-        task = Task { [weak self] in
+        task = Task { [weak self, loseRecognitionAfterScript] in
             for segment in script {
                 try? await Task.sleep(for: .milliseconds(intervalMs))
                 guard !Task.isCancelled else { return }
@@ -55,11 +76,17 @@ public actor ScriptedVoiceSession: VoiceSession {
                 c.yield(.userPaused(afterMs: segment.range.end))
                 await self?.close(segment)
             }
+            // Leave recording active while the last segment's extraction is outstanding.
+            if loseRecognitionAfterScript, !script.isEmpty, !Task.isCancelled {
+                await self?.cutTurn()
+                c.yield(.transcriptionUnavailable)
+            }
         }
         return stream
     }
 
     public func stop() async throws {
+        freezeClock()
         task?.cancel()
         cutTurn()
         continuation?.finish()
@@ -67,12 +94,18 @@ public actor ScriptedVoiceSession: VoiceSession {
     }
 
     public func pause() async throws {
+        freezeClock()
         paused = true
         cutTurn()
         continuation?.yield(.paused)
     }
 
-    public func resume() async throws { paused = false; continuation?.yield(.resumed) }
+    public func resume() async throws {
+        guard paused else { return }
+        runningSince = .now
+        paused = false
+        continuation?.yield(.resumed)
+    }
 
     /// Plays for `msPerWord` a word. A turn still playing ends, interrupted, first.
     @discardableResult

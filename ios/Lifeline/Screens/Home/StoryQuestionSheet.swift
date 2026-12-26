@@ -1,10 +1,18 @@
+import AVFoundation
 import LifelineKit
 import SwiftUI
 
 /// Previewing a question never starts a recording. Only Record passes the draft back.
 struct StoryQuestionSheet: View {
     let home: HomeViewModel
+    let kind: SessionKind
     @State var draft: StoryDraft
+    @State private var reader = QuestionReader()
+    @Environment(\.scenePhase) private var phase
+    private var title: String {
+        let kindLabel = kind == .settleIn ? "Settle in" : "Quick story"
+        return home.deps.allowsProcessing ? kindLabel : kindLabel + " · Local only"
+    }
     @AccessibilityFocusState private var readingQuestion: Bool
     @Environment(\.dismiss) private var dismiss
 
@@ -12,15 +20,29 @@ struct StoryQuestionSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    Label(home.deps.allowsProcessing ? "Quick story" : "Quick story · Local only",
-                          systemImage: "waveform")
+                    Label(title, systemImage: kind == .settleIn ? "leaf" : "waveform")
                         .font(.subheadline)
                         .foregroundStyle(Theme.secondaryText)
                     Text(draft.opening?.text ?? "Start wherever you like.")
                         .titleStyle()
                         .accessibilityIdentifier("question.preview")
                         .accessibilityFocused($readingQuestion)
-                        .onChange(of: draft.opening?.id) { readingQuestion = true }
+                        .onChange(of: draft.opening?.id) {
+                            reader.stop()
+                            readingQuestion = true
+                        }
+                    if kind == .settleIn, let opening = draft.opening {
+                        Button {
+                            if reader.isReading { reader.stop() } else { reader.read(opening.text) }
+                        } label: {
+                            Label(reader.isReading ? "Stop reading" : "Read aloud",
+                                  systemImage: reader.isReading ? "stop.fill" : "speaker.wave.2")
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .tint(Theme.oliveText)
+                        .accessibilityIdentifier("question.readAloud")
+                    }
                     QuestionActions(draft: draft, log: home.deps.promptLog,
                                     another: { draft.anotherQuestion() }, ownStory: { draft.useOwnStory() })
                 }
@@ -28,7 +50,10 @@ struct StoryQuestionSheet: View {
                 .padding(24)
             }
             .safeAreaInset(edge: .bottom) {
-                Button { home.recordStory(draft) } label: {
+                Button {
+                    reader.stop()
+                    home.recordStory(draft)
+                } label: {
                     Label("Record a story", systemImage: "mic.fill")
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
@@ -47,6 +72,45 @@ struct StoryQuestionSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .onDisappear { reader.stop() }
+        .onChange(of: phase) { if phase != .active { reader.stop() } }
+    }
+}
+
+/// Preview playback is independent of the capture session. It never enters a story or its transcript.
+@MainActor @Observable
+private final class QuestionReader: NSObject, AVSpeechSynthesizerDelegate {
+    private var current: ObjectIdentifier?
+    private let voice = AVSpeechSynthesizer()
+    var isReading: Bool { current != nil }
+
+    func read(_ text: String) {
+        SegmentPlayer.stopActivePlayback()
+        voice.usesApplicationAudioSession = false
+        voice.delegate = self
+        let utterance = AVSpeechUtterance(string: text)
+        current = ObjectIdentifier(utterance)
+        voice.speak(utterance)
+    }
+
+    func stop() {
+        guard isReading else { return }
+        current = nil
+        voice.stopSpeaking(at: .immediate)
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        finished(ObjectIdentifier(utterance))
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        finished(ObjectIdentifier(utterance))
+    }
+
+    nonisolated private func finished(_ id: ObjectIdentifier) {
+        Task { @MainActor [weak self] in
+            if self?.current == id { self?.current = nil }
+        }
     }
 }
 

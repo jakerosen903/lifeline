@@ -3,9 +3,9 @@ import XCTest
 /// The timeline, the memory screen and the relative question, with the scripted services.
 final class TimelineUITests: XCTestCase {
     @MainActor
-    private func launchToTimeline() -> XCUIApplication {
+    private func launchToTimeline(_ arguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-uiTesting"]
+        app.launchArguments = ["-uiTesting"] + arguments
         app.launch()
         app.skipFirstOpen()
         XCTAssertTrue(app.buttons["home.start"].waitForExistence(timeout: 5))
@@ -147,7 +147,7 @@ final class TimelineUITests: XCTestCase {
 
     @MainActor
     func testSecondSessionOpensWithADifferentPrompt() {
-        let app = launchToTimeline()
+        let app = launchToTimeline(["-uiTesting-noTranscript"])
         app.previewQuestion()
         let preview = app.staticTexts["question.preview"]
         XCTAssertEqual(preview.label, "When dinner was over, who stayed at the table?")
@@ -156,9 +156,12 @@ final class TimelineUITests: XCTestCase {
         app.recordPreview()
         let prompt = app.staticTexts["session.prompt"]
         XCTAssertEqual(prompt.label, "Where did you go when you had an hour to kill?")
-        XCTAssertTrue(app.buttons["question.another"].waitForExistence(timeout: 5))
-        app.buttons["question.another"].tap()
-        XCTAssertEqual(prompt.label, "When did you get the giggles at the worst possible time?")
+        let nudge = app.buttons["session.nudge"]
+        XCTAssertTrue(app.waitHittable(nudge, timeout: 5))
+        nudge.tap()
+        XCTAssertTrue(app.waitForLabel(app.staticTexts["session.cue"], "When did you get the giggles at the worst possible time?"))
+        app.buttons["session.showQuestion"].tap()
+        XCTAssertTrue(app.waitForLabel(prompt, "Where did you go when you had an hour to kill?"))
         app.finishSession()
 
         app.previewQuestion()
@@ -197,7 +200,7 @@ final class TimelineUITests: XCTestCase {
     @MainActor
     func testRetryKeepsTheQuestionSelectedBeforeAnAudioFailure() {
         let app = XCUIApplication()
-        app.launchArguments = ["-uiTesting", "-uiTesting-failFirstActivation"]
+        app.launchArguments = ["-uiTesting", "-uiTesting-failFirstActivation", "-uiTesting-noTranscript"]
         app.launch()
         app.skipFirstOpen()
         app.previewQuestion()
@@ -214,7 +217,7 @@ final class TimelineUITests: XCTestCase {
 
     @MainActor
     func testOwnStoryClearsTheQuestionAndLeavesItFresh() {
-        let app = launchToTimeline()
+        let app = launchToTimeline(["-uiTesting-noTranscript"])
         app.previewQuestion()
         let first = app.staticTexts["question.preview"].label
         app.buttons["question.own"].tap()

@@ -23,7 +23,7 @@ final class PhotoStoryUITests: XCTestCase {
 
     @MainActor
     func testTellItsStoryStartsASessionWithThePhotoOnScreen() {
-        let app = XCUIApplication.launchWithPhotos()
+        let app = XCUIApplication.launchWithPhotos(["-uiTesting-noTranscript"])
         tellMayasCoversStory(app)
         XCTAssertFalse(app.any("photo.viewer").exists, "the viewer closed first")
         XCTAssertEqual(app.staticTexts["session.kind"].label, "You chose a story about a photo", "the header names the session")
@@ -41,13 +41,20 @@ final class PhotoStoryUITests: XCTestCase {
     func testThePhotoStaysWhileThePersonTalks() {
         let app = XCUIApplication.launchWithPhotos()
         tellMayasCoversStory(app)
-        XCTAssertTrue(app.staticTexts["session.count"].wait(for: \.label, toEqual: "2 possible memories", timeout: 15), "the scripted segments arrived")
-        app.openReview()
+        app.waitForSampleSpeech()
+        let image = app.any("session.photo")
+        XCTAssertTrue(image.waitForExistence(timeout: 5))
+        let small = image.frame.height
+        let expand = app.buttons["session.expandPhoto"]
+        XCTAssertTrue(app.waitHittable(expand, timeout: 5))
+        expand.tap()
+        XCTAssertTrue(app.waitHittable(image, timeout: 5))
+        XCTAssertGreaterThan(image.frame.height, small, "the speaker can restore the whole photo")
+        XCTAssertTrue(app.buttons["session.finish"].isHittable)
+        app.openTranscript()
         XCTAssertTrue(app.staticTexts["session.segment"].firstMatch.waitForExistence(timeout: 5))
         app.swipeDown()
-        app.swipeDown()
-        XCTAssertTrue(app.any("session.photo").exists)
-        XCTAssertTrue(app.waitHittable(app.any("session.photo"), timeout: 5), "scrolled to the top, the photo is on screen")
+        XCTAssertTrue(app.waitHittable(image, timeout: 5), "the photo remains available above the transcript")
     }
 
     @MainActor
@@ -55,7 +62,7 @@ final class PhotoStoryUITests: XCTestCase {
         let app = XCUIApplication.launchWithPhotos(["-uiTesting-speaks", "-uiTesting-followUps"])
         tellMayasCoversStory(app)
         // The follow-ups script says one thing; an interviewer that asked would answer it within seconds.
-        app.openReview()
+        app.openTranscript()
         XCTAssertTrue(app.staticTexts["session.segment"].firstMatch.waitForExistence(timeout: 20), "the scripted segment arrived")
         RunLoop.current.run(until: Date().addingTimeInterval(5))
         XCTAssertFalse(app.staticTexts["transcript.turn"].exists, "no interviewer turn appears between the person's words")
@@ -69,7 +76,7 @@ final class PhotoStoryUITests: XCTestCase {
     func testThePhotoKeepsItsPage() {
         let app = XCUIApplication.launchWithPhotos()
         tellMayasCoversStory(app)
-        XCTAssertTrue(app.staticTexts["session.count"].wait(for: \.label, toEqual: "2 possible memories", timeout: 15))
+        app.waitForSampleSpeech()
         app.finishSession()
         app.openEntityPage("Maya")
         XCTAssertTrue(app.buttons["photo.header"].waitForExistence(timeout: 10), "the photo is still Maya's cover")
@@ -79,7 +86,7 @@ final class PhotoStoryUITests: XCTestCase {
     func testTheSessionsListNamesAPhotoStory() {
         let app = XCUIApplication.launchWithPhotos()
         tellMayasCoversStory(app)
-        XCTAssertTrue(app.staticTexts["session.count"].wait(for: \.label, toEqual: "2 possible memories", timeout: 15))
+        app.waitForSampleSpeech()
         app.finishSession()
         app.openSessions()
         XCTAssertTrue(app.staticTexts["A story about a photo"].waitForExistence(timeout: 5), "the session is named for what it was about")
@@ -87,7 +94,7 @@ final class PhotoStoryUITests: XCTestCase {
 
     @MainActor
     func testTheSessionScreenHoldsAtTheLargestText() {
-        let app = XCUIApplication.launchWithPhotos(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        let app = XCUIApplication.launchWithPhotos(["-uiTesting-noTranscript", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
         tellMayasCoversStory(app)
         XCTAssertTrue(app.reveal(app.any("session.photo")), "the photo is reachable")
         XCTAssertTrue(app.reveal(app.staticTexts["session.prompt"]), "the opening is reachable")

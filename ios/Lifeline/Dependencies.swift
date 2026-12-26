@@ -272,6 +272,12 @@ struct Dependencies {
         let store = ExtractionStore(db)
         // Use the same local-only path as live, even with a simulated legacy key in storage.
         let localOnly = args.contains("-uiTesting-localOnly") || args.contains("-uiTesting-noKey")
+        // The silence test waits 30 seconds, and the angle test opens three menus.
+        // Allow time for UI automation on a slow simulator before the automatic landing.
+        let longPause = args.contains("-uiTesting-longPause")
+        let longPauseSeconds = 120
+        var testArc = ArcConfig.uiTesting
+        if longPause { testArc.recordingLimit = .seconds(longPauseSeconds) }
         if localOnly { try store.sessions.retirePendingProcessing() }
         let secrets = InMemorySecretStore(args.contains("-uiTesting-noKey") ? [:] : [.anthropicAPIKey: "sk-ant-api03-" + String(repeating: "x", count: 40)])
         let scripted = ScriptedExtractionService(delayMs: args.contains("-uiTesting-slowExtract") ? 4_000 : 200, heavy: args.contains("-uiTesting-heavy"),
@@ -313,7 +319,15 @@ struct Dependencies {
             speaks: { args.contains("-uiTesting-speaks") && LifelineSpeaks.isOn },
             makeVoiceSession: { _, onStatus in
                 onStatus(.ready)
+                if longPause {
+                    return ScriptedVoiceSession(script: Array(ScriptedVoiceSession.sampleScript.prefix(1)),
+                                                minimumDurationMs: longPauseSeconds * 1_000)
+                }
                 if args.contains("-uiTesting-noTranscript") { return ScriptedVoiceSession(script: []) }
+                if args.contains("-uiTesting-loseRecognition") {
+                    return ScriptedVoiceSession(script: Array(ScriptedVoiceSession.sampleScript.prefix(2)),
+                                                loseRecognitionAfterScript: true)
+                }
                 // `-uiTesting-slow`: a segment every few seconds, for tests that act between segments.
                 if args.contains("-uiTesting-followUps") { return ScriptedVoiceSession(script: ScriptedVoiceSession.followUpScript, intervalMs: 800) }
                 if args.contains("-uiTesting-entities") { return ScriptedVoiceSession(script: ScriptedVoiceSession.entityScript, intervalMs: 800) }
@@ -343,7 +357,7 @@ struct Dependencies {
             extractionStore: store,
             actions: actions,
             promptLog: PromptLogRepository(db),
-            arcConfig: .uiTesting,
+            arcConfig: testArc,
             pickLead: { _ in 0 },
             matcher: matcher,
             reporter: reporter,

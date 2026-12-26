@@ -233,7 +233,9 @@ private func collect(_ events: AsyncStream<VoiceEvent>, count: Int, timeoutMs: I
     guard case .segmentClosed(let segment) = closed else { Issue.record("expected a segment"); return }
     #expect(segment.range == MsRange(start: 0, end: 4_000) && segment.words.count == 1, "pausing closes what was said")
     #expect(await h.src.paused)
+    #expect(await h.vs.capturedMs == 4_000)
     try await h.vs.resume()
+    #expect(await h.vs.capturedMs == 4_000, "resuming alone adds no time")
     // The next chunk follows on the same file clock: the source keeps counting frames, so the session accepts it as is.
     h.src.push(speechMs: 4_000..<7_000, silenceMs: 7_000..<9_000)
     _ = try await firstEvent(events) { if case .resumed = $0 { true } else { false } }
@@ -799,4 +801,5 @@ private let houseTurn = "Tell me about the house."
     for await event in events { rest.append(event) }
     #expect(rest.filter { $0 == .resumed }.count == 1)
     #expect(h.sink.written.last == MsRange(start: 200, end: 300))
+    #expect(await h.vs.capturedMs == 300, "a route change adds no time to the display")
 }

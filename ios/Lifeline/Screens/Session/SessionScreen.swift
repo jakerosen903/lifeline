@@ -1,34 +1,30 @@
 import LifelineKit
 import SwiftUI
 
-/// R2 Listen (default) and R3 Transcript & memories, one segmented control apart. Below them
-/// the offers of the moment (a disclosure card, the wrap-up), then Pause and
-/// Finish. Nothing about time appears for a quick story.
+/// Only the middle scrolls. Capture state, time, transcript access and transport stay in reach.
 struct SessionScreen: View {
     @Bindable var viewModel: SessionViewModel
     let onEnded: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var expandedPhoto = false
+    @State private var reviewing = false
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            Picker("View", selection: $viewModel.view) {
-                Text("Listen").tag(SessionViewModel.ViewMode.listen)
-                Text("Transcript & memories").tag(SessionViewModel.ViewMode.review)
+            if viewModel.view == .listen {
+                listenView
+            } else {
+                reviewView
             }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 24)
-            .padding(.top, 8)
-            .accessibilityIdentifier("session.view")
-            switch viewModel.view {
-            case .listen: listenView
-            case .review: reviewView
-            }
-            offers
             footer
         }
         .linenBackground()
         .interactiveDismissDisabled()
         .onChange(of: viewModel.landed) { if viewModel.landed { onEnded() } }
+        .onChange(of: scenePhase) { if scenePhase == .background { viewModel.putAway() } }
         .onChange(of: viewModel.recordingLabel) { AccessibilityNotification.Announcement(viewModel.recordingLabel).post() }
         .sheet(item: $viewModel.changing, onDismiss: { viewModel.cards.peopleChanged() }) { memory in
             ChangeSheet(memory: memory, deps: viewModel.deps) {}
@@ -36,34 +32,59 @@ struct SessionScreen: View {
     }
 
     private var header: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("You chose \(viewModel.kindText)")
-                    .font(.caption)
-                    .foregroundStyle(Theme.secondaryText)
-                    .accessibilityIdentifier("session.kind")
-                if !viewModel.deps.allowsProcessing {
-                    Text("Local only")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Theme.oliveText)
-                        .accessibilityIdentifier("session.localOnly")
+        HStack(spacing: 12) {
+            ListeningIndicator(mode: indicatorMode)
+                .accessibilityHidden(!viewModel.isRecording)
+            Text(viewModel.recordingLabel)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(viewModel.isRecording ? Theme.ochreText : Theme.ink)
+                .accessibilityIdentifier("session.recording")
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Text(Format.duration(ms: viewModel.elapsedMs))
+                .font(.headline.monospacedDigit())
+                .foregroundStyle(Theme.ink)
+                .fixedSize()
+                .accessibilityIdentifier("session.elapsed")
+            let listening = viewModel.view == .listen
+            Button {
+                if listening {
+                    viewModel.putAway()
+                    reviewing = false
                 }
+                viewModel.view = listening ? .review : .listen
+            } label: {
+                Label(listening ? "Transcript" : "Listen", systemImage: listening ? "text.alignleft" : "waveform")
+                    .labelStyle(.iconOnly)
+                    .frame(width: 44, height: 44)
+                    .background(Theme.sand, in: Circle())
             }
-            Spacer()
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.oliveText)
+            .accessibilityIdentifier(listening ? "session.transcript" : "session.listen")
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+    }
+
+    private var context: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("You chose \(viewModel.kindText)")
+                .accessibilityIdentifier("session.kind")
+            if !viewModel.deps.allowsProcessing {
+                Text("Local only")
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Theme.oliveText)
+                    .accessibilityIdentifier("session.localOnly")
+            }
             if let line = viewModel.statusLine {
                 Text(line).font(.subheadline).foregroundStyle(Theme.ochreText)
                     .accessibilityIdentifier("session.status")
             }
-            ListeningIndicator(mode: indicatorMode)
-                .accessibilityHidden(!viewModel.isRecording)
-                .padding(.leading, 12)
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 24)
-    }
-
-    private var hasText: Bool {
-        !viewModel.state.segments.isEmpty || !viewModel.state.spoken.isEmpty || !viewModel.state.partial.isEmpty
+        .font(.subheadline)
+        .foregroundStyle(Theme.secondaryText)
     }
 
     private var indicatorMode: ListeningIndicator.Mode {
@@ -71,72 +92,96 @@ struct SessionScreen: View {
         return viewModel.state.isSpeaking ? .speaking : .quiet
     }
 
-    // MARK: - Listen (R2)
-
     private var listenView: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                sessionPhoto
-                promptCard(compact: false)
-                if let turn = viewModel.latestTurn {
-                    // A cut turn is marked in the transcripts; here it would change while the person speaks.
-                    TurnLine(turn: turn, font: .system(.headline, design: .serif), identifier: "session.turn", marksCutOff: false)
-                }
-                if viewModel.interviewerRuns { quietControl }
-                if viewModel.isRecording {
-                    Text(viewModel.interviewerRuns
-                         ? "Take your time. Pauses are fine. I'll stay quiet while you talk."
-                         : "Take your time. Pauses are fine. I'm only listening.")
-                        .accessibilityIdentifier("session.listenCopy")
-                        .font(.system(.body, design: .serif))
-                        .foregroundStyle(Theme.secondaryText)
-                    if viewModel.deps.allowsProcessing {
-                        Text(viewModel.countText)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Theme.oliveText)
-                            .accessibilityIdentifier("session.count")
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    context.id("top")
+                    offers
+                    sessionPhoto
+                    ListeningHelp(model: viewModel)
+                    if let turn = viewModel.latestTurn {
+                        TurnLine(turn: turn, font: .system(.headline, design: .serif), identifier: "session.turn", marksCutOff: false)
                     }
-                    Text("The screen can lock. Recording keeps going.")
-                        .font(.caption)
-                        .foregroundStyle(Theme.secondaryText)
+                    if viewModel.interviewerRuns { quietControl }
+                    if viewModel.isRecording {
+                        Text("The screen can lock. Recording keeps going.")
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondaryText)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 16)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(24)
+            .onChange(of: viewModel.disclosure) { if viewModel.disclosure != nil { proxy.scrollTo("top") } }
+            .onChange(of: viewModel.wrapUpOffered) { if viewModel.wrapUpOffered { proxy.scrollTo("top") } }
         }
     }
 
-    /// A photo session keeps its photo above the question, in both views.
     @ViewBuilder private var sessionPhoto: some View {
-        // A staged image is at its permanent URL only after the recorder inserts the session.
         if let photo = viewModel.photo, viewModel.state.sessionID != nil {
-            SessionPhoto(photo: photo, cache: viewModel.deps.photoImages)
+            let compact = viewModel.cues.hasSpoken && !expandedPhoto
+            SessionPhoto(photo: photo, cache: viewModel.deps.photoImages, maxHeight: compact ? 112 : 220)
+                .contentShape(Rectangle())
+                .onTapGesture { if viewModel.cues.hasSpoken { expandedPhoto.toggle() } }
+                .overlay(alignment: .bottomTrailing) {
+                    if viewModel.cues.hasSpoken {
+                        Button { expandedPhoto.toggle() } label: {
+                            Image(systemName: compact ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left")
+                                .frame(width: 44, height: 44)
+                                .background(.regularMaterial, in: Circle())
+                        }
+                        .tint(Theme.oliveText)
+                        .accessibilityLabel(compact ? "Enlarge photo" : "Make photo smaller")
+                        .accessibilityIdentifier("session.expandPhoto")
+                    }
+                }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: compact)
         }
     }
 
-    /// One tap makes the interviewer quiet for the session; one tap asks it back (spec M8, "Quiet, by tap").
+    /// Quiet cuts current playback. Fixed safety responses are still available.
     private var quietControl: some View {
         Button { viewModel.toggleQuiet() } label: {
-            Label(viewModel.isQuiet ? "Ask me again" : "Quiet",
+            Label(viewModel.isQuiet ? "Resume voice" : "Quiet",
                   systemImage: viewModel.isQuiet ? "text.bubble" : "speaker.slash")
                 .font(.subheadline)
-                .padding(.horizontal, 14).padding(.vertical, 8)
+                .padding(.horizontal, 14).frame(minHeight: 44)
                 .background(Capsule().fill(Theme.sand))
                 .foregroundStyle(Theme.ink)
         }
         .buttonStyle(.plain)
-        .accessibilityHint(viewModel.isQuiet ? "Lifeline may ask you questions again." : "Lifeline stops asking questions for this session.")
+        .accessibilityHint(viewModel.isQuiet ? "Allows spoken responses again." : "Pauses spoken responses. Recording continues.")
         .accessibilityIdentifier("session.quiet")
     }
 
-    // MARK: - Transcript & memories (R3)
+    // MARK: - Transcript
 
     private var reviewView: some View {
         ScrollViewReader { proxy in
+            if viewModel.deps.allowsProcessing {
+                Button { reviewing.toggle() } label: {
+                    Label(reviewing ? "Hide suggestions" : "Review memories",
+                          systemImage: reviewing ? "chevron.up" : "chevron.down")
+                        .font(.subheadline.weight(.medium))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .tint(Theme.oliveText)
+                .accessibilityIdentifier("session.reviewMemories")
+            }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
+                    context.id("top")
+                    offers
                     sessionPhoto
-                    promptCard(compact: hasText)
+                    if viewModel.transcript.isEmpty {
+                        Text(viewModel.state.transcriptionState == .unavailable
+                             ? "There’s no live transcript. You can still save the recording."
+                             : "Your words will appear here.")
+                            .foregroundStyle(Theme.secondaryText)
+                    }
                     ForEach(viewModel.transcript) { item in
                         switch item {
                         case .segment(let segment):
@@ -150,46 +195,34 @@ struct SessionScreen: View {
                         }
                     }
                     liveText
-                    CardStack(cards: viewModel.visibleCards, handler: viewModel.cards,
-                              onAccept: { viewModel.accept($0) }, onChange: { viewModel.change($0) }, onDismiss: { viewModel.dismiss($0) },
-                              onResolve: { viewModel.resolve($0, $1) }, onUndo: { viewModel.undo() },
-                              onSameStory: { viewModel.sameStory($0, into: $1) }, onUndoMerge: { viewModel.undoMerge() }, onUndoKeptClose: { viewModel.undoKeptClose() },
-                              onFollowUp: { viewModel.followUp($0, $1, as: $2) },
-                              onResolveFollowUp: { viewModel.resolveFollowUp($0, $1, $2) },
-                              onDeclineFollowUp: { viewModel.declineFollowUp($0, $1) },
-                              onKeptDone: { viewModel.keptDone($0) })
-                        .padding(.top, 8)
+                    if reviewing {
+                        CardStack(cards: viewModel.visibleCards, handler: viewModel.cards,
+                                  onAccept: { viewModel.accept($0) }, onChange: { viewModel.change($0) }, onDismiss: { viewModel.dismiss($0) },
+                                  onResolve: { viewModel.resolve($0, $1) }, onUndo: { viewModel.undo() },
+                                  onSameStory: { viewModel.sameStory($0, into: $1) }, onUndoMerge: { viewModel.undoMerge() }, onUndoKeptClose: { viewModel.undoKeptClose() },
+                                  onFollowUp: { viewModel.followUp($0, $1, as: $2) },
+                                  onResolveFollowUp: { viewModel.resolveFollowUp($0, $1, $2) },
+                                  onDeclineFollowUp: { viewModel.declineFollowUp($0, $1) },
+                                  onKeptDone: { viewModel.keptDone($0) })
+                            .padding(.top, 8)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(24)
             }
             .onChange(of: viewModel.state.segments.count) {
-                withAnimation { proxy.scrollTo("live", anchor: .bottom) }
+                guard !reviewing, !viewModel.heavy, !viewModel.wrapUpOffered else { return }
+                withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo("live", anchor: .bottom) }
             }
-            .onChange(of: viewModel.visibleCards.map(\.id)) {
-                if let last = viewModel.visibleCards.last { withAnimation { proxy.scrollTo(last.id, anchor: .bottom) } }
-            }
-        }
-    }
-
-    /// The prompt stays on screen so the person can think about what to say next. In the review
-    /// view it shrinks once words arrive, leaving room for the transcript.
-    private func promptCard(compact: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if compact {
-                Text(viewModel.prompt)
-                    .font(.system(.headline, design: .serif))
-                    .foregroundStyle(Theme.secondaryText)
-                    .accessibilityIdentifier("session.prompt")
-            } else {
-                Text(viewModel.prompt).titleStyle().accessibilityIdentifier("session.prompt")
-                if viewModel.isRecording, !viewModel.arc.heavy, viewModel.disclosure == nil {
-                    QuestionActions(draft: viewModel.draft, log: viewModel.deps.promptLog,
-                                    another: viewModel.anotherQuestion, ownStory: viewModel.useOwnStory)
+            .onChange(of: reviewing ? viewModel.visibleCards.map(\.id) : []) {
+                guard reviewing, !viewModel.heavy, !viewModel.wrapUpOffered else { return }
+                if let last = viewModel.visibleCards.last {
+                    withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo(last.id, anchor: .bottom) }
                 }
             }
+            .onChange(of: viewModel.disclosure) { if viewModel.disclosure != nil { proxy.scrollTo("top") } }
+            .onChange(of: viewModel.wrapUpOffered) { if viewModel.wrapUpOffered { proxy.scrollTo("top") } }
         }
-        .animation(.default, value: compact)
     }
 
     /// Final words waiting for their segment, then the utterance in progress. Nothing vanishes
@@ -198,9 +231,10 @@ struct SessionScreen: View {
     private var liveText: some View {
         let state = viewModel.state
         if !state.spoken.isEmpty || !state.partial.isEmpty {
-            (Text(state.spoken).foregroundStyle(Theme.ink)
-                + Text(state.spoken.isEmpty || state.partial.isEmpty ? "" : " ")
-                + Text(state.partial).foregroundStyle(Theme.secondaryText))
+            let spoken = Text(state.spoken).foregroundStyle(Theme.ink)
+            let separator = state.spoken.isEmpty || state.partial.isEmpty ? "" : " "
+            let partial = Text(state.partial).foregroundStyle(Theme.secondaryText)
+            Text("\(spoken)\(separator)\(partial)")
                 .font(.system(.title3, design: .serif))
                 .accessibilityIdentifier("session.live")
                 .id("live")
@@ -213,7 +247,7 @@ struct SessionScreen: View {
 
     @ViewBuilder
     private var offers: some View {
-        VStack(spacing: 12) {
+        if viewModel.disclosure != nil || viewModel.wrapUpOffered {
             if let disclosure = viewModel.disclosure {
                 DisclosureCard(text: disclosure, crisisLine: viewModel.crisisLine) { viewModel.dismissDisclosure() }
             }
@@ -221,18 +255,10 @@ struct SessionScreen: View {
                 WrapUpBanner(onFinish: { Task { await viewModel.finish() } }, onKeepGoing: { viewModel.keepGoing() })
             }
         }
-        .padding(.horizontal, 24)
-        .animation(.default, value: viewModel.wrapUpOffered)
-        .animation(.default, value: viewModel.disclosure)
     }
 
     @ViewBuilder
     private var footer: some View {
-        Label(viewModel.recordingLabel, systemImage: viewModel.isRecording ? "record.circle" : "pause.circle")
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(viewModel.isRecording ? Theme.ochreText : Theme.ink)
-            .padding(.horizontal, 24)
-            .accessibilityIdentifier("session.recording")
         if let startError = viewModel.startError {
             VStack(spacing: 12) {
                 Text(startError).foregroundStyle(.red).accessibilityIdentifier("session.startError")
@@ -245,7 +271,8 @@ struct SessionScreen: View {
                 .padding()
                 .accessibilityIdentifier("session.cancel")
         } else {
-            HStack(spacing: 12) {
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
+            layout {
                 Button {
                     Task { if viewModel.isPaused { await viewModel.resume() } else { await viewModel.pause() } }
                 } label: {
@@ -271,7 +298,8 @@ struct SessionScreen: View {
                 .disabled(!viewModel.canFinish)
                 .accessibilityIdentifier("session.finish")
             }
-            .padding(24)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
         }
     }
 }

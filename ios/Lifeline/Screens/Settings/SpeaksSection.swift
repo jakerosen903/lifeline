@@ -27,7 +27,7 @@ struct SpeaksSection: View {
         } header: {
             Text("Voice")
         } footer: {
-            Text("Off, Lifeline only listens. A change applies to the next session.")
+            Text("Quick stories have no spoken questions. With AI on, Settle in can reflect a few words back once. Turn off voice to record in silence. Changes apply to your next recording.")
         }
         .onChange(of: speaks, initial: true) { _, enabled in
             guard enabled else { return }

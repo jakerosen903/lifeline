@@ -36,7 +36,9 @@ final class SteadyUITests: XCTestCase {
     func testLocalRecordingWithLegacyKeyHasNoSortingOrSuggestionsAfterRelaunch() {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         let app = launchToTimeline(arguments: ["-uiTesting-localOnly", "-uiTesting-db", root.path])
-        app.startSession()
+        app.startSession(review: false)
+        app.openTranscript()
+        XCTAssertFalse(app.buttons["session.reviewMemories"].exists)
         XCTAssertTrue(app.staticTexts["session.segment"].firstMatch.waitForExistence(timeout: 10))
         app.finishSession()
         XCTAssertTrue(app.buttons["timeline.latestRecording"].waitForExistence(timeout: 5))
