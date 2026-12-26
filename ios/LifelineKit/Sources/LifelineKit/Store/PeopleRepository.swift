@@ -228,6 +228,7 @@ public struct PeopleRepository: Sendable {
                 JOIN segment g ON g.id = m.segment_id
                 JOIN session s ON s.id = g.session_id
                 WHERE s.hidden_from_timeline = 0 AND m.status = ?
+                  AND s.id NOT IN (\(CandidateRepository.awaitingDisclosure))
                 ORDER BY m.rowid
                 """, arguments: [MentionStatus.unresolved.rawValue])
         }

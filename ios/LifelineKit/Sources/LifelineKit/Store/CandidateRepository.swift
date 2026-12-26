@@ -174,6 +174,13 @@ public struct CandidateRepository: Sendable {
         }
     }
 
+    /// A post-Finish disclosure waits for Okay in the landing or recording detail.
+    /// Keep organizational prompts out of the timeline until then.
+    static let awaitingDisclosure = """
+        SELECT g.session_id FROM candidate c JOIN segment g ON g.id = c.segment_id
+        WHERE c.kind = 'flag' AND c.status = 'pending'
+        """
+
     /// A single read for the timeline. The detail screen can still review a hidden session.
     public func visiblePending() throws -> [Candidate] {
         try db.writer.read { db in
@@ -182,6 +189,7 @@ public struct CandidateRepository: Sendable {
                 JOIN segment g ON g.id = c.segment_id
                 JOIN session s ON s.id = g.session_id
                 WHERE s.hidden_from_timeline = 0 AND c.status = 'pending'
+                  AND s.id NOT IN (\(Self.awaitingDisclosure))
                 ORDER BY s.started_at DESC, s.id, g."index", c.ordinal
                 """)
         }
@@ -195,6 +203,7 @@ public struct CandidateRepository: Sendable {
                 JOIN segment g ON g.id = c.segment_id
                 JOIN session s ON s.id = g.session_id
                 WHERE c.id = ? AND s.hidden_from_timeline = 0
+                  AND s.id NOT IN (\(Self.awaitingDisclosure))
                 """, arguments: [id.rawValue])
         }
     }

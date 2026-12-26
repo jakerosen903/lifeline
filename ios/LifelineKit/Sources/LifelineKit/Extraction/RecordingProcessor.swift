@@ -21,7 +21,7 @@ public struct RecordingProcessor: Sendable {
 
     /// False when all the segments were already handled or became ineligible while waiting.
     @discardableResult
-    public func process(_ id: SessionID) async throws -> Bool {
+    public func process(_ id: SessionID, onFlags: @escaping @Sendable (Flags) async -> Void = { _ in }) async throws -> Bool {
         try Task.checkCancellation()
         let queue = ExtractionQueue(session: id, service: service, store: store, stage: "landed")
         // Stay on the caller's task through the network and the final write. No background
@@ -29,7 +29,15 @@ public struct RecordingProcessor: Sendable {
         var processed = false
         for segment in try store.sessions.segmentsToProcess(in: id) {
             try Task.checkCancellation()
-            if try await queue.processSavedSegment(segment) { processed = true }
+            do {
+                if try await queue.processSavedSegment(segment, onFlags: onFlags) { processed = true }
+            } catch CandidateRepository.Error.statusChanged {
+                // A hide, deletion or exclusion during the call revokes the
+                // request. There is nothing to retry for that segment.
+                guard try store.sessions.segmentToProcess(segment, in: id) == nil else {
+                    throw CandidateRepository.Error.statusChanged
+                }
+            }
         }
         return processed
     }

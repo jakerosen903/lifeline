@@ -224,6 +224,7 @@ extension SessionRepository {
     private static let processingSelection = """
         FROM segment AS g JOIN session AS s ON s.id = g.session_id
         WHERE s.ended_at IS NOT NULL AND s.hidden_from_timeline = 0
+          AND NOT EXISTS (SELECT 1 FROM entity WHERE id = s.subject_entity_id AND excluded_from_ai = 1)
           AND g.status IN ('localOnly', 'pending', 'failed')
           AND trim(g.text, char(9, 10, 11, 12, 13, 32, 160)) <> ''
           AND NOT EXISTS (SELECT 1 FROM candidate WHERE segment_id = g.id)

@@ -32,3 +32,28 @@ struct DisclosureCard: View {
         .accessibilityIdentifier("session.disclosure")
     }
 }
+
+/// The app can close while a saved story is processing. Acknowledge only
+/// the fixed responses on screen, so a later escalation still waits.
+struct SavedDisclosureCard: View {
+    let ids: [CandidateID]
+    let deps: Dependencies
+    let refresh: () -> Void
+    @State private var saveFailed = false
+
+    var body: some View {
+        DisclosureCard(text: (try? FixedResponses.disclosure()) ?? "", crisisLine: FixedResponses.crisisLine()) {
+            do {
+                for id in ids { try deps.extractionStore.candidates.setStatus(id, .accepted) }
+                saveFailed = false
+                refresh()
+                deps.storyAI?.onUpdate?()
+            } catch {
+                saveFailed = true
+            }
+        }
+        if saveFailed {
+            Text("Couldn’t save your choice. You can try again.").font(.footnote).foregroundStyle(.red)
+        }
+    }
+}

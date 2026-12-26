@@ -29,7 +29,9 @@ struct Dependencies {
     }
     let processing: Processing?
     let storyAI: StoryAI?
-    @MainActor var processesNewStories: Bool { allowsProcessing || storyAI?.enabled == true }
+    @MainActor func processesNewStories(about subject: SessionSubject?) -> Bool {
+        subject?.excludedFromAI != true && (allowsProcessing || storyAI?.enabled == true)
+    }
     var allowsProcessing: Bool { processing != nil }
     var worker: SortingWorker? { processing?.worker }
     var interviewer: (any InterviewerService)? { processing?.interviewer }

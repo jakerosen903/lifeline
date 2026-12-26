@@ -152,12 +152,12 @@ public actor ExtractionQueue {
 
     /// Explicit processing can include locally stored segments. Build the packet from
     /// scratch so no profile, other recording, saved suggestion or excluded text is sent.
-    func processSavedSegment(_ id: SegmentID) async throws -> Bool {
+    func processSavedSegment(_ id: SegmentID, onFlags: @escaping @Sendable (Flags) async -> Void) async throws -> Bool {
         guard let segment = try store.sessions.segmentToProcess(id, in: session) else { return false }
         let packet = ContextPacketBuilder.build(segment: segment, previous: [], people: [], memories: [],
                                                 profileFreeText: nil, stage: stage)
         do {
-            try await extract(segment, packet: packet, selected: segment)
+            try await extract(segment, packet: packet, selected: segment, onFlags: onFlags)
             return true
         } catch {
             try Task.checkCancellation()
@@ -165,7 +165,8 @@ public actor ExtractionQueue {
         }
     }
 
-    private func extract(_ segment: Segment, packet: ContextPacket, selected: Segment?) async throws {
+    private func extract(_ segment: Segment, packet: ContextPacket, selected: Segment?,
+                         onFlags: (@Sendable (Flags) async -> Void)? = nil) async throws {
         let segmentID = segment.id
         let words = try store.sessions.words(in: segmentID).map(\.text)
         let request = ExtractionRequest(segmentID: segmentID, segmentText: segment.text, words: words,
@@ -204,6 +205,12 @@ public actor ExtractionQueue {
         log("segment \(segment.index): \(shown.count) shown, \(validated.rejected.count) rejected, model \(response.model), "
             + "\(response.usage.inputTokens) in / \(response.usage.outputTokens) out, cache read \(response.usage.cacheReadInputTokens)")
         for rejected in validated.rejected { log("  rejected: \(rejected.reason)") }
+        // A saved recording has no live stream reader. Deliver the flag before the
+        // next request and let the review screens read the committed cards.
+        if let onFlags {
+            if validated.flags.isAnySet { await onFlags(validated.flags) }
+            return
+        }
         // Flags first: a listener must know about a disclosure before it sees any card.
         if validated.flags.isAnySet { emit.yield(.flags(validated.flags, segment: segmentID)) }
         emit.yield(.candidates(shown, segment: segmentID))
@@ -334,7 +341,19 @@ public actor ExtractionQueue {
             rows.append(row(r.kind, r.payload, r.confidence, rejected.reason))
         }
         if validated.flags.isAnySet {
-            rows.append(row(.flag, try CandidatePayload.encode(validated.flags), 1, nil))
+            var flag = row(.flag, try CandidatePayload.encode(validated.flags), 1, nil)
+            // The live arc shows its own response. After Finish, keep the fixed
+            // response waiting across launches until Okay, once per disclosure
+            // kind with the same past-to-present escalation as SessionArc.
+            if selected != nil, validated.flags.seriousDisclosure {
+                let previous = try store.candidates.candidates(in: session).filter { $0.kind == .flag }
+                let alreadyOffered = previous.contains { candidate in
+                    guard let flags = try? CandidatePayload.decode(Flags.self, from: candidate.payload) else { return false }
+                    return flags.disclosure == .present || flags.disclosure == validated.flags.disclosure
+                }
+                if !alreadyOffered { flag.status = .pending }
+            }
+            rows.append(flag)
         }
         // Superseded rows are records with nothing to tap; only pending hint rows from this pass show.
         shown += rows.filter { $0.kind == .hint && $0.status == .pending && !shown.contains($0) }

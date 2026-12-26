@@ -8,7 +8,14 @@ import Observation
 @Observable
 final class StoryAI {
     enum State: Equatable {
-        case waiting, processing, finished, failed(String)
+        case waiting, processing(Flags), finished, failed(String)
+
+        var isInProgress: Bool {
+            switch self {
+            case .waiting, .processing: true
+            case .finished, .failed: false
+            }
+        }
     }
 
     private static let preference = "lifeline.processNewStoriesAfterFinish"
@@ -20,6 +27,7 @@ final class StoryAI {
     private var skipped: [SessionID] = []
     private(set) var status: String?
     private(set) var states: [SessionID: State] = [:]
+    private(set) var disclosureRevision = 0
     @ObservationIgnored private var pending: [SessionID] = []
     private var work: Task<Void, Never>?
     @ObservationIgnored var onUpdate: (() -> Void)?
@@ -90,7 +98,7 @@ final class StoryAI {
     }
 
     private func enqueue(_ ids: [SessionID]) {
-        for id in ids where states[id] != .processing && states[id] != .waiting {
+        for id in ids where states[id]?.isInProgress != true {
             pending.append(id)
             states[id] = .waiting
         }
@@ -98,19 +106,30 @@ final class StoryAI {
         work = Task { await self.run() }
     }
 
+    private func received(_ flags: Flags, for id: SessionID) {
+        guard !Task.isCancelled, flags.isHeavy else { return }
+        // Refresh the open recording immediately, even if later segments are slow.
+        states[id] = .processing(flags)
+        // Done may already have exposed suggestions from an earlier segment.
+        if flags.seriousDisclosure { disclosureRevision += 1 }
+    }
+
     private func run() async {
+        guard !Task.isCancelled else { return }
         var completed = 0
         var attempted = 0
         var failures = 0
         while !pending.isEmpty {
             let id = pending.removeFirst()
-            states[id] = .processing
+            states[id] = .processing(.none)
             attempted += 1
             status = pending.isEmpty && attempted == 1
                 ? "Finding moments in your recording…"
                 : "Processing recording \(attempted) of \(attempted + pending.count)…"
             do {
-                let processed = try await processor.process(id)
+                let processed = try await processor.process(id) { [weak self] flags in
+                    await self?.received(flags, for: id)
+                }
                 guard !Task.isCancelled else { return }
                 states[id] = processed ? .finished : nil
                 if processed { completed += 1 }
@@ -128,13 +147,14 @@ final class StoryAI {
                     return
                 }
             }
-            onUpdate?()
         }
         work = nil
         status = failures > 0 ? "Some recordings couldn’t be processed. You can retry the skipped ones."
             : completed == 0 ? "No recordings were still eligible."
             : completed == 1 ? "Processed one recording." : "Processed \(completed) recordings."
         refresh()
+        // Open recordings observe their own state. Rebuild the whole timeline once per batch.
+        onUpdate?()
     }
 
     func stop() {
@@ -142,7 +162,7 @@ final class StoryAI {
         work.cancel()
         self.work = nil
         pending.removeAll()
-        states = states.filter { $0.value != .processing && $0.value != .waiting }
+        states = states.filter { !$0.value.isInProgress }
         status = "Processing stopped. You can finish skipped recordings later."
         refresh()
         onUpdate?()

@@ -43,7 +43,7 @@ struct SessionScreen: View {
                     .foregroundStyle(Theme.secondaryText)
                     .accessibilityIdentifier("session.kind")
                 if !viewModel.deps.allowsProcessing {
-                    Text(viewModel.deps.processesNewStories ? "AI after Finish" : "Local only")
+                    Text(viewModel.deps.processesNewStories(about: viewModel.subject) ? "AI after Finish" : "Local only")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Theme.oliveText)
                         .accessibilityIdentifier("session.localOnly")

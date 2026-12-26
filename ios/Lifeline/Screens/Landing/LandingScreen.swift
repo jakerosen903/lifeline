@@ -11,7 +11,9 @@ struct LandingScreen: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    if let line = viewModel.crisisLine {
+                    if !viewModel.disclosures.isEmpty {
+                        SavedDisclosureCard(ids: viewModel.disclosures, deps: viewModel.deps, refresh: viewModel.refresh)
+                    } else if let line = viewModel.crisisLine {
                         Link(destination: URL(string: "tel:\(line.number)")!) {
                             Label("If you need to talk to someone now: \(line.label), call or text \(line.number).", systemImage: "phone")
                                 .font(.subheadline.weight(.semibold))
@@ -23,12 +25,14 @@ struct LandingScreen: View {
                     RecordingPlayerRow(session: viewModel.session, hasTranscript: viewModel.hasTranscript,
                                        player: viewModel.player, deps: viewModel.deps, landingHeadline: viewModel.headline)
                     StoryProcessingStatus(state: viewModel.processingState)
-                    PhotoCard(viewModel: viewModel.photoCard, cache: viewModel.deps.photoImages)
-                    if let guesses = viewModel.guesses {
+                    if viewModel.disclosures.isEmpty {
+                        PhotoCard(viewModel: viewModel.photoCard, cache: viewModel.deps.photoImages)
+                    }
+                    if viewModel.disclosures.isEmpty, let guesses = viewModel.guesses {
                         Text(guesses).font(.subheadline).foregroundStyle(Theme.secondaryText)
                             .accessibilityIdentifier("landing.guesses")
                     }
-                    if !viewModel.rows.isEmpty {
+                    if viewModel.disclosures.isEmpty && !viewModel.rows.isEmpty {
                         Text(viewModel.isFirst && !viewModel.heavy ? "Here it is, in your voice." : "A few moments from this recording.")
                             .font(.system(.body, design: .serif)).foregroundStyle(Theme.secondaryText)
                     }
@@ -36,11 +40,13 @@ struct LandingScreen: View {
                         Text("Sorting them is still going on in the background. You don't have to do anything now.")
                             .font(.footnote).foregroundStyle(Theme.secondaryText)
                     }
-                    ForEach(viewModel.rows) { row in
-                        momentRow(row)
-                    }
-                    if let more = viewModel.moreText {
-                        Text(more).font(.footnote).foregroundStyle(Theme.secondaryText)
+                    if viewModel.disclosures.isEmpty {
+                        ForEach(viewModel.rows) { row in
+                            momentRow(row)
+                        }
+                        if let more = viewModel.moreText {
+                            Text(more).font(.footnote).foregroundStyle(Theme.secondaryText)
+                        }
                     }
                     if let sorting = viewModel.stillSorting {
                         Label(sorting, systemImage: "arrow.triangle.2.circlepath")
@@ -140,7 +146,7 @@ struct LandingScreen: View {
                 .accessibilityIdentifier("landing.tellAnother")
             }
             if viewModel.hasTranscript {
-                Button(viewModel.rows.isEmpty ? "View transcript" : "Review these moments") {
+                Button(viewModel.rows.isEmpty || !viewModel.disclosures.isEmpty ? "View transcript" : "Review these moments") {
                     viewModel.player.stop()
                     reviewing = true
                 }

@@ -8,6 +8,8 @@ One entry per decision. Newest first. Status is Decided, Open, or Superseded.
 
 Save the original first. Show saving and AI progress separately so people can play the recording or leave while suggestions arrive. **Use AI for new recordings** starts off, even with a saved API key. **Process skipped recordings** asks for confirmation once for the eligible recordings shown and leaves the switch alone. Launch and restore never send a backlog. Only eligible transcript segments go to Anthropic. The live app keeps its on-device prompts and does not start an AI interviewer.
 
+An excluded page subject keeps the whole recording local, even before the subject has a link to a transcript segment. After Finish, the first serious disclosure and any escalation from past to present put the existing fixed response ahead of suggestions. The saved flag waits for **Okay** in the recording, including after a relaunch. Acknowledging it keeps the flag available to the gentle closing and contact prompt rules.
+
 ## 2026-12-25 · Preview a photo before recording
 
 **Status** Proposed for the local beta. See [photo story preview](specs/2026-12-25-photo-story-preview.md).

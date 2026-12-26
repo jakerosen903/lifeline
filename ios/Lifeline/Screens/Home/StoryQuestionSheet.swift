@@ -12,7 +12,7 @@ struct StoryQuestionSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    Label(home.deps.processesNewStories ? "Quick story" : "Quick story · Local only",
+                    Label(home.deps.processesNewStories(about: home.context) ? "Quick story" : "Quick story · Local only",
                           systemImage: "waveform")
                         .font(.subheadline)
                         .foregroundStyle(Theme.secondaryText)

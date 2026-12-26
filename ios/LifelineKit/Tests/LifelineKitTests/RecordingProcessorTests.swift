@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import LifelineKit
 
@@ -60,6 +61,59 @@ struct RecordingProcessorTests {
         #expect(try !processor.isEligible(id))
     }
 
+    @Test func excludedPageSubjectProtectsTheWholeRecordingWithoutSpans() async throws {
+        let store = try ExtractionStore(.inMemory())
+        let subject = try store.entities.insert(type: .thing, title: "Old bicycle")
+        let (id, _) = try StoreFixtures.session(in: store.sessions, segments: ["first", "second"])
+        var session = try #require(try store.sessions.fetch(id))
+        session.startedFrom = .page
+        session.subjectEntityID = subject.id
+        session.endedAt = .now
+        try store.sessions.update(session)
+        try store.sessions.retirePendingProcessing()
+        try store.entities.setExcluded(subject.id, true)
+        let service = FakeExtractionService()
+        let processor = RecordingProcessor(store: store, service: service)
+        #expect(try !processor.isEligible(id))
+        #expect(try processor.eligibleSessions().isEmpty)
+        #expect(try await !processor.process(id))
+        #expect(service.requests.isEmpty)
+        try store.entities.setExcluded(subject.id, false)
+        #expect(try processor.eligibleSessions() == [id])
+    }
+
+    @Test(arguments: [DisclosureKind.past, .present])
+    func disclosureReachesReviewBeforeTheNextRequest(_ kind: DisclosureKind) async throws {
+        let store = try ExtractionStore(.inMemory())
+        let text = "the garden had a pomegranate tree"
+        let (id, segments) = try StoreFixtures.session(in: store.sessions, segments: [text, text])
+        try store.sessions.markEnded(id, at: .now)
+        let flags = Flags(disclosure: kind, wantsToStop: false, wantsToChangeSubject: false)
+        let memory = MemoryOut(ref: "m1", title: "The pomegranate tree", quote: "had a pomegranate tree",
+                               segmentSpan: WordSpan(startWord: 2, endWord: 5), peopleRefs: [], placeText: nil,
+                               anchors: [], collectionHint: nil, chapterHint: nil, confidence: 0.9)
+        let service = FakeExtractionService([
+            .success(ExtractorOutput(memories: [memory], mentions: [], flags: flags)),
+            .success(ExtractorOutput(memories: [memory], mentions: [], flags: .none))
+        ])
+        let delivered = Mutex<Flags?>(nil)
+        let processor = RecordingProcessor(store: store, service: service)
+        try await processor.process(id) { value in
+            #expect(service.requests.count == 1)
+            delivered.withLock { $0 = value }
+        }
+        #expect(delivered.withLock { $0 } == flags)
+        let candidates = try store.candidates.candidates(in: id)
+        #expect(SessionWeight.of(candidates: candidates) == SessionWeight(heavy: true, presentDanger: kind == .present))
+        let withheld = try #require(candidates.first { $0.kind == .memory && $0.segmentID == segments[0].id })
+        #expect(withheld.rejection == ExtractionQueue.withheldReason)
+        let response = try #require(candidates.first { $0.kind == .flag })
+        #expect(response.status == .pending)
+        #expect(try store.candidates.visiblePending().isEmpty)
+        try store.candidates.setStatus(response.id, .accepted)
+        #expect(try store.candidates.visiblePending().map(\.segmentID) == [segments[1].id])
+    }
+
     @Test func retryResumesAtTheFirstUnprocessedSegment() async throws {
         let store = try ExtractionStore(.inMemory())
         let (id, segments) = try StoreFixtures.session(in: store.sessions, segments: ["first", "second", "third"])
@@ -102,9 +156,10 @@ struct RecordingProcessorTests {
             }
         }
         let processor = RecordingProcessor(store: store, service: service)
-        await #expect(throws: CandidateRepository.Error.statusChanged) { try await processor.process(id) }
+        #expect(try await !processor.process(id), "A revoked request is skipped and needs no retry")
         #expect(service.fake.requests.count == 1)
         #expect(try store.sessions.fetchSegment(segments[0].id)?.status != .extracted)
+        #expect(try store.candidates.candidates(in: id).isEmpty)
         #expect(try !processor.isEligible(id))
     }
 }

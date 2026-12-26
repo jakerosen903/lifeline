@@ -19,6 +19,52 @@ final class StoryProcessingUITests: XCTestCase {
     }
 
     @MainActor
+    func testDisclosureAfterFinishPrecedesReview() {
+        continueAfterFailure = false
+        let dir = FileManager.default.temporaryDirectory.appending(path: "lifeline-disclosure-\(UUID().uuidString)").path
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiTesting", "-uiTesting-db", dir, "-uiTesting-localOnly", "-uiTesting-heavy"]
+        app.launch()
+        app.skipFirstOpen()
+        app.openSettings()
+        let toggle = app.switches["settings.aiEnabled"]
+        XCTAssertTrue(app.scrollIntoView(toggle))
+        toggle.switches.firstMatch.tap()
+        XCTAssertEqual(toggle.value as? String, "1")
+        app.buttons["settings.done"].tap()
+        app.openTab("Timeline")
+        app.startSession()
+        let second = app.staticTexts.matching(identifier: "session.segment").element(boundBy: 1)
+        XCTAssertTrue(second.waitForExistence(timeout: 15))
+        app.buttons["session.finish"].tap()
+        let disclosure = app.any("session.disclosure")
+        XCTAssertTrue(disclosure.waitForExistence(timeout: 15))
+        let text = app.staticTexts["session.disclosureText"].label
+        XCTAssertTrue(text.hasPrefix("Thank you for telling me that. You can stop here, or keep going."))
+        XCTAssertFalse(app.any("landing.crisisLine").exists, "The scripted flag is about the past")
+        XCTAssertFalse(app.any("landing.row").exists)
+        XCTAssertFalse(app.buttons["landing.tellAnother"].exists)
+        XCTAssertEqual(app.staticTexts["landing.closing"].label, "Thank you. That's enough for today.")
+        app.buttons["landing.done"].tap()
+
+        // A pending response survives a relaunch without another request.
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.waitHittable(app.buttons["home.start"], timeout: 15))
+        XCTAssertFalse(app.any("card.memory").exists)
+        app.openSessions()
+        let row = app.buttons["home.sessionRow"].firstMatch
+        XCTAssertTrue(app.waitHittable(row, timeout: 10))
+        row.tap()
+        XCTAssertTrue(disclosure.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["session.disclosureText"].label, text)
+        XCTAssertFalse(app.any("card.memory").exists)
+        app.buttons["session.disclosureOkay"].tap()
+        XCTAssertTrue(disclosure.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.any("card.memory").waitForExistence(timeout: 10), "The earlier, unflagged suggestion remains")
+    }
+
+    @MainActor
     func testProcessSkippedThenEnableNewStories() {
         continueAfterFailure = false
         let app = XCUIApplication()

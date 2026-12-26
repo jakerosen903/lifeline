@@ -19,6 +19,7 @@ final class SessionDetailViewModel {
     private(set) var transcript: [TranscriptItem] = []
     private(set) var memories: [MemoryRow] = []
     private(set) var waiting: [Card] = []
+    private(set) var disclosures: [CandidateID] = []
     private(set) var dismissed: [Candidate] = []
     private(set) var error: String?
     var changing: Memory?
@@ -60,7 +61,9 @@ final class SessionDetailViewModel {
                           anchors: try deps.extractionStore.memories.anchors(of: memory.id).map(\.phrase))
             }
             let candidates = deps.extractionStore.candidates
-            flow.reload(CardQueue.waiting(pending: try candidates.pending(in: session.id),
+            let suggestions = try candidates.pending(in: session.id)
+            disclosures = suggestions.filter { $0.kind == .flag }.map(\.id)
+            flow.reload(CardQueue.waiting(pending: suggestions,
                                           segmentMemories: { (try? candidates.candidates(for: $0)) ?? [] },
                                           candidate: { try? candidates.fetch($0) }))
             let pending = flow.cards
