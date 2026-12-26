@@ -104,7 +104,15 @@ Use **You → Settings → Save archive to Files** to export a copy. Last export
 3. Run `xcodegen generate` again, plug in the phone, pick it in the toolbar, and press ⌘R.
 4. The first time, trust the developer on the phone: Settings → General → VPN & Device Management.
 
-<!-- TODO(Jake): confirm a free personal team can sign this app (the UIBackgroundModes audio entitlement and the exported .lifeline type). -->
+A Personal Team can sign a development build for a connected iPhone. TestFlight requires an [Apple Developer Program team](https://developer.apple.com/help/account/membership/programs-overview/). Before switching teams or replacing a development install, use **You → Settings → Save archive to Files** and check that the export finishes.
+
+### Prepare a TestFlight build
+
+1. Select the enrolled team in the local configuration. Use the bundle identifier registered for Lifeline.
+2. Set `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in `ios/project.yml`. Use an unused build number. Run `xcodegen generate` in `ios/`.
+3. Choose the Lifeline scheme and a generic iOS device. Use **Product → Archive**. Release always uses real local storage. Scripted launch arguments work in Debug only.
+4. In Organizer, check the app version, signing team and privacy report. Check both the first-party and dependency manifests. Validate the app before distribution.
+5. For a first external beta, prepare the [TestFlight review information](https://developer.apple.com/help/app-store-connect/test-a-beta-version/invite-external-testers/). Recording and playback need no sign-in. AI suggestions are optional and use the tester's own Anthropic API key. Never put a key in the build or review notes.
 
 ## Status
 

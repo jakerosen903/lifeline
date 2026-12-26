@@ -2,6 +2,14 @@
 
 One entry per decision. Newest first. Status is Decided, Open, or Superseded.
 
+## 2026-12-26 · Prepare the iPhone beta for TestFlight
+
+**Status** Decided for the beta. The generated project targets iPhone, as specified for V1. The project sets both version numbers. Only Debug builds can start a scripted session.
+
+The privacy manifest describes app preferences and file access inside the app container. It declares optional transcript text as user content used for app functionality. Anthropic receives requests under the person's API key. Settings explains the charges, device backups and exported copies.
+
+Keep a private copy of a selected restore file only while checking and staging it. Release that copy on failure, cancellation or dismissal. At launch, clean up abandoned temporary restore files. Keep the original in Files and the safety copy in the app's Documents directory.
+
 ## 2026-12-26 · Optional AI suggestions after Finish
 
 **Status** Decided for the beta. This updates the [December 20 processing decision](#2026-12-20--local-recording-beta). See the [recording spec](specs/2026-12-20-local-beta.md#processing).
