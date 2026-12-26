@@ -2,7 +2,7 @@
 
 A voice-first app: you tell stories from your life, a timeline fills in, and over time it becomes a replayable autobiography in your own voice. Later, family members' timelines can be shared and fused, memory by memory.
 
-**Local recording beta.** The iOS app saves the original on this phone. Play it after Finish or from Sessions, even without a transcript. In [Search → Recordings](docs/specs/2026-12-20-recording-search.md), browse by date or find words you said. Remote AI and automatic sorting are off. See the [beta scope and device checks](docs/specs/2026-12-20-local-beta.md).
+**Recording beta.** The iOS app saves the original on this phone. Play it after Finish or from Sessions, even without a transcript. In [Search → Recordings](docs/specs/2026-12-20-recording-search.md), browse by date or find words you said. [AI memory suggestions](#story-processing-in-live-mode) are optional and off by default. See the [beta scope and device checks](docs/specs/2026-12-20-local-beta.md).
 
 New here? Do **First-time setup** below, then read `CONTRIBUTING.md` and `docs/GOOD_FIRST_TASKS.md`. Before you change anything, read `docs/PRINCIPLES.md`. It is the source of truth.
 
@@ -21,7 +21,7 @@ Target: from a fresh clone to the app running in the Simulator in about 15 minut
 
 You do **not** need these to start:
 
-- An API key. Both iOS modes work without one.
+- An API key. You only need one for live AI suggestions.
 - An Apple Developer account. You need one only to run on a real iPhone.
 
 <!-- TODO(Jake): confirm the minimum macOS. Package.swift says macOS 26; this Mac runs 27.0. Is 26.x enough for Xcode 27.1? -->
@@ -51,14 +51,15 @@ You do **not** need these to start:
 | | Scripted (`-uiTesting`) | Live (no argument) |
 |---|---|---|
 | Microphone | Not used. A scripted voice "speaks". | Real mic and on-device speech-to-text. |
-| Story processing | Scripted answers, no network | On-device prompts and optional transcription. No AI calls. |
+| Story processing | Scripted answers, no network | On-device prompts and transcription when available. Optional AI suggestions after Finish. |
 | Data | Fresh, empty database on every launch | Kept between launches |
 
 Use scripted mode for copy, layout and flow work. Use live mode for real microphone and playback checks.
 
 Other launch arguments you can add next to `-uiTesting` (see `ios/Lifeline/Dependencies.swift`):
 
-- `-uiTesting-localOnly` uses the local recording path with a simulated old key. Add `-uiTesting-noKey` to omit the key.
+- `-uiTesting-localOnly` starts with AI off and a simulated old key. Try the processing controls in Settings with scripted answers. Add `-uiTesting-noKey` to omit the key.
+- `-uiTesting-slowFinish` makes the saving indicator easier to inspect. Use `-uiTesting-slowExtract` to see AI progress after saving.
 - `-uiTesting-noTranscript` writes playable audio without scripted words.
 - `-uiTesting-slow`: a new segment every few seconds, not every second.
 - `-uiTesting-speaks`: the app speaks its lines out loud.
@@ -66,9 +67,16 @@ Other launch arguments you can add next to `-uiTesting` (see `ios/Lifeline/Depen
 - `-uiTesting-guessesLanding`: with `-uiTesting-seedGuesses`, leave the latest session's landing open at launch.
 - `-uiTesting-contacts <full|limited|notAsked|denied>`: script the contacts and the access to them, so the app never reads your real contacts. With no value, or an unknown one, the access is `notAsked` and a request for it is answered "denied". With `notAsked` named, a request is answered "full".
 
-### Live mode in the local beta
+### Story processing in live mode
 
-An upgrade or restore keeps existing recordings and suggestions. The app retires unsent requests without deleting the words. If a key was saved earlier, you can remove it under **You → Settings → Story processing**. This beta creates no new AI suggestions. The separate developer CLI still supports explicit model experiments.
+Open **You → Settings → Story processing** to save, replace or remove an Anthropic API key. The app stores the key in the iPhone Keychain. A saved key alone never starts processing.
+
+- Turn on **Use AI for new recordings** to ask Anthropic for memory suggestions after you tap Finish. Lifeline saves the recording first. While it looks for moments, you can play the recording or tap **Done** and review suggestions later in Sessions.
+- To include earlier stories, check the count under **Skipped recordings**, tap **Process skipped recordings** and confirm. This works even with the switch off and leaves it unchanged. After an interruption or failure, use the same button to retry unfinished work. Opening the app or restoring a backup never starts a retry.
+
+Lifeline sends eligible transcript segments to Anthropic. Audio, photos and your profile stay on the phone during processing. Lifeline skips hidden recordings, material excluded from AI and recordings without a transcript. **Stop processing** stops further work. It cannot recall text already sent.
+
+### Recordings and backups
 
 Open an older story in **Timeline → Sessions** to play or [delete that recording](docs/specs/2026-12-20-recording-deletion.md). Deleting a memory on Timeline keeps the recording. Neither action changes previous exports.
 
@@ -106,7 +114,7 @@ The five-sections design (`docs/specs/2026-11-15-five-sections.md`) is in progre
 
 ## Stack
 
-iOS native (Swift/SwiftUI). All logic lives in the `ios/LifelineKit` Swift package; the `ios/Lifeline` app target holds the screens. The local beta has no server and no provider calls. The web viewer is deferred to Phase 3. See `docs/DECISIONS.md`.
+iOS native (Swift/SwiftUI). The `ios/LifelineKit` Swift package holds the core logic and the `ios/Lifeline` app target holds the screens. The app uses the Anthropic API directly for optional memory suggestions. The web viewer is deferred to Phase 3. See `docs/DECISIONS.md`.
 
 ## Layout
 

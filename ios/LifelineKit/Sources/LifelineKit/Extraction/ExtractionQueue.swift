@@ -135,39 +135,7 @@ public actor ExtractionQueue {
                 emit.yield(.skipped(segment: segmentID))
                 return
             }
-            let words = try store.sessions.words(in: segmentID).map(\.text)
-            let request = ExtractionRequest(segmentID: segmentID, segmentText: segment.text, words: words,
-                                            packet: try packet(for: segment, excluded: excluded))
-            var response = try await service.extract(request)
-            guard !cancelled else { return }
-            if Self.isBlank(response.output) {
-                // Seen once on device: one memory with every field empty and nothing else. Noise, not an answer. Ask again once.
-                log("segment \(segment.index): blank answer from \(response.model), asking again")
-                response = try await service.extract(request)
-                guard !cancelled else { return }
-                if Self.isBlank(response.output) { throw ExtractionError.badOutput("blank answer") }
-            }
-            // A handle of another segment of the recording may be named with no `people` entry in this answer (D17).
-            let recording = request.packet.recordingPeople
-            let recordingHandles = Set(recording.map(\.handle))
-            var validated = OutputValidator.validate(response.output, segmentText: segment.text, words: words, recordingHandles: recordingHandles)
-            // The speaker is the owner: their own name is never a person to ask about (audit F10).
-            validated = try store.people.ownerNames().removingOwner(from: validated)
-            // An about_ref that names nothing the model was given is cleared; the memory is kept.
-            validated = AboutRefCheck.cleared(validated, knownIDs: Set(request.packet.people.map(\.id) + request.packet.entities.map(\.id)),
-                                              recordingHandles: recordingHandles)
-            // Each memory stores the people its handles name, and their said names as people refs (PC-d).
-            validated = HandleResolve.resolved(validated, knownPeople: Set(request.packet.people.map(\.id)), recording: recording)
-            try mintStoryRefs(&validated)
-            let shown = try storeCandidates(validated, segment: segmentID, version: response.version)
-            lastFailure[segmentID] = nil
-            reporter?.cleared()
-            log("segment \(segment.index): \(shown.count) shown, \(validated.rejected.count) rejected, model \(response.model), "
-                + "\(response.usage.inputTokens) in / \(response.usage.outputTokens) out, cache read \(response.usage.cacheReadInputTokens)")
-            for rejected in validated.rejected { log("  rejected: \(rejected.reason)") }
-            // Flags first: a listener must know about a disclosure before it sees any card.
-            if validated.flags.isAnySet { emit.yield(.flags(validated.flags, segment: segmentID)) }
-            emit.yield(.candidates(shown, segment: segmentID))
+            try await extract(segment, packet: packet(for: segment, excluded: excluded), selected: nil)
         } catch let error as ExtractionError {
             guard !cancelled else { return }
             if error == .noKey { keyMissing = true }
@@ -180,6 +148,64 @@ public actor ExtractionQueue {
             log("segment \(segmentID) store error: \(error)")
             emit.yield(.failed(segment: segmentID, .badOutput("store: \(error)")))
         }
+    }
+
+    /// Explicit processing can include locally stored segments. Build the packet from
+    /// scratch so no profile, other recording, saved suggestion or excluded text is sent.
+    func processSavedSegment(_ id: SegmentID) async throws {
+        guard let segment = try store.sessions.segmentToProcess(id, in: session) else { return }
+        let packet = ContextPacketBuilder.build(segment: segment, previous: [], people: [], memories: [],
+                                                profileFreeText: nil, stage: stage)
+        do {
+            try await extract(segment, packet: packet, selected: segment)
+        } catch {
+            try Task.checkCancellation()
+            throw error
+        }
+    }
+
+    private func extract(_ segment: Segment, packet: ContextPacket, selected: Segment?) async throws {
+        let segmentID = segment.id
+        let words = try store.sessions.words(in: segmentID).map(\.text)
+        let request = ExtractionRequest(segmentID: segmentID, segmentText: segment.text, words: words,
+                                        packet: packet)
+        try Task.checkCancellation()
+        var response = try await service.extract(request)
+        try Task.checkCancellation()
+        guard !cancelled else { return }
+        if Self.isBlank(response.output) {
+            // Seen once on device: one memory with every field empty and nothing else. Noise, not an answer. Ask again once.
+            log("segment \(segment.index): blank answer from \(response.model), asking again")
+            if let selected, try store.sessions.segmentToProcess(segmentID, in: session) != selected {
+                throw CandidateRepository.Error.statusChanged
+            }
+            try Task.checkCancellation()
+            response = try await service.extract(request)
+            try Task.checkCancellation()
+            guard !cancelled else { return }
+            if Self.isBlank(response.output) { throw ExtractionError.badOutput("blank answer") }
+        }
+        // A handle of another segment of the recording may be named with no `people` entry in this answer (D17).
+        let recording = request.packet.recordingPeople
+        let recordingHandles = Set(recording.map(\.handle))
+        var validated = OutputValidator.validate(response.output, segmentText: segment.text, words: words, recordingHandles: recordingHandles)
+        // The speaker is the owner: their own name is never a person to ask about (audit F10).
+        validated = try store.people.ownerNames().removingOwner(from: validated)
+        // An about_ref that names nothing the model was given is cleared; the memory is kept.
+        validated = AboutRefCheck.cleared(validated, knownIDs: Set(request.packet.people.map(\.id) + request.packet.entities.map(\.id)),
+                                          recordingHandles: recordingHandles)
+        // Each memory stores the people its handles name, and their said names as people refs (PC-d).
+        validated = HandleResolve.resolved(validated, knownPeople: Set(request.packet.people.map(\.id)), recording: recording)
+        try mintStoryRefs(&validated)
+        let shown = try storeCandidates(validated, segment: segmentID, version: response.version, selected: selected)
+        lastFailure[segmentID] = nil
+        reporter?.cleared()
+        log("segment \(segment.index): \(shown.count) shown, \(validated.rejected.count) rejected, model \(response.model), "
+            + "\(response.usage.inputTokens) in / \(response.usage.outputTokens) out, cache read \(response.usage.cacheReadInputTokens)")
+        for rejected in validated.rejected { log("  rejected: \(rejected.reason)") }
+        // Flags first: a listener must know about a disclosure before it sees any card.
+        if validated.flags.isAnySet { emit.yield(.flags(validated.flags, segment: segmentID)) }
+        emit.yield(.candidates(shown, segment: segmentID))
     }
 
     /// A memory with no words at all, and nothing else in the reply.
@@ -235,7 +261,7 @@ public actor ExtractionQueue {
     /// mention a memory of this pass carries is a record: Keep links that name (`PersonGuess`).
     /// One that no memory in the output names becomes an open mention for the People queue.
     /// Returns the rows to show.
-    private func storeCandidates(_ validated: OutputValidator.Validated, segment: SegmentID, version: String) throws -> [Candidate] {
+    private func storeCandidates(_ validated: OutputValidator.Validated, segment: SegmentID, version: String, selected: Segment?) throws -> [Candidate] {
         var ordinal = 0
         var rows: [Candidate] = []
         var shown: [Candidate] = []
@@ -319,7 +345,7 @@ public actor ExtractionQueue {
         }
         shown.removeAll { unownedMentions.contains($0) }
         // The rows, the segment's status and the grown cards land together.
-        let grown = try store.candidates.insertAll(rows, markingExtracted: segment, in: store.sessions, extending: extended)
+        let grown = try store.candidates.insertAll(rows, markingExtracted: segment, extending: extended, selected: selected)
         for candidate in unownedMentions { _ = try actions.acceptMention(candidate) }
         for continuation in extended {
             // The grown card shows again; a card kept in the meantime leaves its continuation as an ordinary card.

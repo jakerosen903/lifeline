@@ -44,12 +44,23 @@ public struct CandidateRepository: Sendable {
     @discardableResult
     public func insertAll(_ candidates: [Candidate], markingExtracted segment: SegmentID, in sessions: SessionRepository,
                           extending continuations: [Continuation] = []) throws -> Set<CandidateID> {
+        try insertAll(candidates, markingExtracted: segment, extending: continuations, selected: nil)
+    }
+
+    func insertAll(_ candidates: [Candidate], markingExtracted segment: SegmentID, extending continuations: [Continuation],
+                   selected: Segment?) throws -> Set<CandidateID> {
         do {
             return try db.writer.write { db in
                 // A reply can arrive after deletion, even with no new candidates. Check before
                 // touching any earlier card, under the same write lock as the insertions.
-                guard let current = try Segment.fetchOne(db, key: segment.rawValue),
-                      current.status != .localOnly else { throw Error.statusChanged }
+                if let selected {
+                    try Task.checkCancellation()
+                    guard try SessionRepository.segmentToProcess(segment, in: selected.sessionID, db: db) == selected
+                    else { throw Error.statusChanged }
+                } else {
+                    guard let current = try Segment.fetchOne(db, key: segment.rawValue),
+                          current.status != .localOnly else { throw Error.statusChanged }
+                }
                 for candidate in candidates { try candidate.insert(db) }
                 try db.execute(sql: "update segment set status = ? where id = ?", arguments: [SegmentStatus.extracted.rawValue, segment.rawValue])
                 var grown: Set<CandidateID> = []

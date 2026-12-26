@@ -56,6 +56,7 @@ public struct AnthropicMessagesClient: Sendable {
         var lastError: ExtractionError = .network("no attempt")
         let attempts = max(1, config.maxAttempts)
         for attempt in 1...attempts {
+            guard !Task.isCancelled else { throw .network("Cancelled") }
             do {
                 let (data, response) = try await transport.send(request)
                 switch response.statusCode {

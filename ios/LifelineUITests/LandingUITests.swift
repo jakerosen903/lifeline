@@ -54,6 +54,40 @@ final class LandingUITests: XCTestCase {
     }
 
     @MainActor
+    private func finishAndCheckSaving(_ app: XCUIApplication) {
+        app.buttons["session.finish"].tap()
+        let saving = app.any("session.saving")
+        XCTAssertTrue(saving.waitForExistence(timeout: 2))
+        XCTAssertTrue(saving.label.contains("Saving your recording…"), saving.label)
+        XCTAssertFalse(app.buttons["session.pause"].exists)
+        XCTAssertFalse(app.buttons["session.finish"].exists)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Saving"
+        shot.lifetime = .keepAlways
+        add(shot)
+        XCTAssertTrue(app.waitHittable(app.buttons["recording.play"], timeout: 10))
+        XCTAssertFalse(saving.exists)
+    }
+
+    @MainActor
+    func testFinishShowsSavingUntilPlaybackIsReady() {
+        let app = launchToTimeline(arguments: ["-uiTesting-localOnly", "-uiTesting-slowFinish"])
+        app.startSession()
+        XCTAssertTrue(app.staticTexts["session.segment"].firstMatch.waitForExistence(timeout: 10))
+        finishAndCheckSaving(app)
+        XCTAssertFalse(app.staticTexts["recording.noTranscript"].exists)
+    }
+
+    @MainActor
+    func testFinishWithoutTranscriptStillShowsSaving() {
+        let app = launchToTimeline(arguments: ["-uiTesting-localOnly", "-uiTesting-noTranscript", "-uiTesting-slowFinish"])
+        app.startSession(review: false)
+        finishAndCheckSaving(app)
+        XCTAssertTrue(app.staticTexts["recording.noTranscript"].exists)
+        XCTAssertFalse(app.any("landing.stillSorting").exists)
+    }
+
+    @MainActor
     func testFinishOpensTheLandingAtOnceAndDoneLands() {
         let app = launchToTimeline()
         app.startSession()

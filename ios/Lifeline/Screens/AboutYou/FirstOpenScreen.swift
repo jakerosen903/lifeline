@@ -24,7 +24,7 @@ struct FirstOpenScreen: View {
     private var choices: some View {
         VStack(alignment: .leading, spacing: 20) {
             Text("Tell me one story.").titleStyle()
-            Text("Record on this iPhone and listen again in Sessions. Lifeline won’t send your stories to AI.")
+            Text("Record on this iPhone and listen again in Sessions. AI suggestions are optional. You can turn them on in Settings.")
                 .font(.system(.body, design: .serif)).foregroundStyle(Theme.secondaryText)
             Button { begin(.quick) } label: {
                 VStack(alignment: .leading, spacing: 4) {

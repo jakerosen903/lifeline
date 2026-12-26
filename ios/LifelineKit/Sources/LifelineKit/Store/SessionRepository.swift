@@ -217,3 +217,46 @@ extension SessionRepository {
         }
     }
 }
+
+extension SessionRepository {
+    /// One predicate for the count, the selection, sending and committing a reply.
+    /// Even an older extractor's candidates mean that segment already had a pass.
+    private static let processingSelection = """
+        FROM segment AS g JOIN session AS s ON s.id = g.session_id
+        WHERE s.ended_at IS NOT NULL AND s.hidden_from_timeline = 0
+          AND g.status IN ('localOnly', 'pending', 'failed')
+          AND trim(g.text, char(9, 10, 11, 12, 13, 32, 160)) <> ''
+          AND NOT EXISTS (SELECT 1 FROM candidate WHERE segment_id = g.id)
+          AND g.id NOT IN (
+            SELECT span.segment_id FROM memory_span AS span JOIN memory AS m ON m.id = span.memory_id
+            WHERE m.excluded_from_ai = 1
+            UNION ALL
+            SELECT span.segment_id FROM entity_span AS span JOIN entity AS e ON e.id = span.entity_id
+            WHERE e.excluded_from_ai = 1
+          )
+        """
+
+    func recordingsToProcess() throws -> [SessionID] {
+        try db.writer.read { db in
+            try String.fetchAll(db, sql: "SELECT DISTINCT s.id \(Self.processingSelection) ORDER BY s.started_at DESC, s.id")
+                .map(SessionID.init(rawValue:))
+        }
+    }
+
+    func segmentsToProcess(in session: SessionID) throws -> [SegmentID] {
+        try db.writer.read { db in
+            try String.fetchAll(db, sql: """
+                SELECT g.id \(Self.processingSelection) AND s.id = ? ORDER BY g."index"
+                """, arguments: [session.rawValue]).map(SegmentID.init(rawValue:))
+        }
+    }
+
+    static func segmentToProcess(_ id: SegmentID, in session: SessionID, db: Database) throws -> Segment? {
+        try Segment.fetchOne(db, sql: "SELECT g.* \(processingSelection) AND s.id = ? AND g.id = ?",
+                             arguments: [session.rawValue, id.rawValue])
+    }
+
+    func segmentToProcess(_ id: SegmentID, in session: SessionID) throws -> Segment? {
+        try db.writer.read { try Self.segmentToProcess(id, in: session, db: $0) }
+    }
+}

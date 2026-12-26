@@ -68,6 +68,10 @@ final class AppModel {
             let timeline = TimelineViewModel(deps: deps, home: home)
             self.timeline = timeline
             home.onSessionEnded = { [weak timeline] in timeline?.refresh() }
+            deps.storyAI?.onUpdate = { [weak timeline, weak home] in
+                home?.refresh()
+                timeline?.refresh()
+            }
             if let session = try deps.sessions.unlandedSessions().first {
                 if crashed.contains(where: { $0.id == session.id }) { print("[lifeline] resuming a session cut short") }
                 home.present(landing: LandingViewModel(resuming: session, deps: deps))

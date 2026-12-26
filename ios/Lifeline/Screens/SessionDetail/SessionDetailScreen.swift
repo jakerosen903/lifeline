@@ -24,6 +24,8 @@ struct SessionDetailScreen: View {
                                player: viewModel.player, deps: viewModel.deps, startMs: startMs)
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+            StoryProcessingStatus(state: viewModel.deps.storyAI?.states[viewModel.session.id])
+                .listRowBackground(Color.clear)
             if viewModel.photoCard.card != nil {
                 PhotoCard(viewModel: viewModel.photoCard, cache: viewModel.deps.photoImages)
                     .listRowBackground(Color.clear)
@@ -120,6 +122,7 @@ struct SessionDetailScreen: View {
             if let onDeleted { onDeleted() } else { dismiss() }
         })
         .onAppear { viewModel.refresh() }
+        .onChange(of: viewModel.deps.storyAI?.states[viewModel.session.id]) { viewModel.refresh() }
         .onDisappear { viewModel.stop() }
         .navigationDestination(item: Binding(get: { viewModel.openedEntity }, set: { viewModel.openedEntity = $0 })) { entity in
             EntityScreen(viewModel: EntityViewModel(entity: entity, deps: viewModel.deps)) { viewModel.refresh() }

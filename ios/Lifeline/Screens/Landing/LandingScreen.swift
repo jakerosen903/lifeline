@@ -22,6 +22,7 @@ struct LandingScreen: View {
                     }
                     RecordingPlayerRow(session: viewModel.session, hasTranscript: viewModel.hasTranscript,
                                        player: viewModel.player, deps: viewModel.deps, landingHeadline: viewModel.headline)
+                    StoryProcessingStatus(state: viewModel.processingState)
                     PhotoCard(viewModel: viewModel.photoCard, cache: viewModel.deps.photoImages)
                     if let guesses = viewModel.guesses {
                         Text(guesses).font(.subheadline).foregroundStyle(Theme.secondaryText)
@@ -88,6 +89,7 @@ struct LandingScreen: View {
         // or when sorting ends and the landing is known to be quiet (PB36).
         .task(id: "\(viewModel.keptPeople)|\(viewModel.isQuietForContacts)") { await viewModel.askForContactsIfDue() }
         // Moments kept on the review page hold the photo now; the poll may have stopped, so read again.
+        .onChange(of: viewModel.processingState) { viewModel.refresh() }
         .onChange(of: reviewing) { if !reviewing { viewModel.refresh() } }
         .onChange(of: viewModel.finished) { if let another = viewModel.finished { onClose(another) } }
         .onDisappear { viewModel.stop() }
@@ -163,5 +165,39 @@ struct LandingScreen: View {
             .font(.footnote)
         }
         .padding(.top, 8)
+    }
+}
+
+/// Playback and Done remain available throughout extraction.
+struct StoryProcessingStatus: View {
+    let state: StoryAI.State?
+
+    @ViewBuilder var body: some View {
+        switch state {
+        case .waiting, .processing:
+            HStack(spacing: 14) {
+                ProgressView().tint(Theme.oliveText).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(state == .waiting ? "Waiting to process this story…" : "Finding moments in your story…")
+                        .font(.headline).foregroundStyle(Theme.ink)
+                    Text("You can listen now or come back to review AI suggestions in Sessions.")
+                        .font(.subheadline).foregroundStyle(Theme.secondaryText)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .background(Theme.sand, in: RoundedRectangle(cornerRadius: 16))
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("landing.processing")
+        case .failed(let message):
+            Label(message, systemImage: "exclamationmark.circle")
+                .font(.subheadline).foregroundStyle(Theme.ochreText)
+                .accessibilityIdentifier("landing.processingError")
+        case .finished:
+            Label("AI review complete", systemImage: "checkmark.circle")
+                .font(.subheadline.weight(.medium)).foregroundStyle(Theme.oliveText)
+                .accessibilityIdentifier("landing.processed")
+        case nil: EmptyView()
+        }
     }
 }

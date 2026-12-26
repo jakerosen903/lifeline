@@ -131,7 +131,10 @@ final class LandingViewModel: Identifiable {
     /// recording was heavy or a serious disclosure showed (PB36): then the next quiet landing asks. On a yes the
     /// app looks at this recording's new people again (plan decision 7), then the chips and the guess line read again.
     /// Not heavy, no serious disclosure, and sorting done: a flag from a segment still sorting could make it heavy.
-    var isQuietForContacts: Bool { !heavy && !presentDanger && stillSorting == nil }
+    var processingState: StoryAI.State? { deps.storyAI?.states[session.id] }
+    var isQuietForContacts: Bool {
+        !heavy && !presentDanger && stillSorting == nil && processingState != .processing && processingState != .waiting
+    }
 
     func askForContactsIfDue() async {
         let prompt = ContactsAccessPrompt(deps: deps)

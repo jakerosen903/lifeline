@@ -43,7 +43,7 @@ struct SessionScreen: View {
                     .foregroundStyle(Theme.secondaryText)
                     .accessibilityIdentifier("session.kind")
                 if !viewModel.deps.allowsProcessing {
-                    Text("Local only")
+                    Text(viewModel.deps.processesNewStories ? "AI after Finish" : "Local only")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Theme.oliveText)
                         .accessibilityIdentifier("session.localOnly")
@@ -217,8 +217,8 @@ struct SessionScreen: View {
             if let disclosure = viewModel.disclosure {
                 DisclosureCard(text: disclosure, crisisLine: viewModel.crisisLine) { viewModel.dismissDisclosure() }
             }
-            if viewModel.wrapUpOffered {
-                WrapUpBanner(onFinish: { Task { await viewModel.finish() } }, onKeepGoing: { viewModel.keepGoing() })
+            if viewModel.wrapUpOffered && !viewModel.isStopping {
+                WrapUpBanner(onFinish: { Task { await viewModel.finish(userInitiated: true) } }, onKeepGoing: { viewModel.keepGoing() })
             }
         }
         .padding(.horizontal, 24)
@@ -228,6 +228,30 @@ struct SessionScreen: View {
 
     @ViewBuilder
     private var footer: some View {
+        if viewModel.isStopping && viewModel.startError == nil {
+            HStack(spacing: 16) {
+                ProgressView().tint(Theme.oliveText).controlSize(.large).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(viewModel.recordingLabel).font(.headline).foregroundStyle(Theme.ink)
+                    if viewModel.state.startedAt != nil && viewModel.state.transcriptionState == .ready {
+                        Text("Finishing the transcript on this iPhone.")
+                            .font(.subheadline).foregroundStyle(Theme.secondaryText)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(18)
+            .background(Theme.sand, in: RoundedRectangle(cornerRadius: 16))
+            .padding(24)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("session.saving")
+        } else {
+            recordingControls
+        }
+    }
+
+    @ViewBuilder
+    private var recordingControls: some View {
         Label(viewModel.recordingLabel, systemImage: viewModel.isRecording ? "record.circle" : "pause.circle")
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(viewModel.isRecording ? Theme.ochreText : Theme.ink)
@@ -259,9 +283,9 @@ struct SessionScreen: View {
                 .disabled(!viewModel.canFinish)
                 .accessibilityIdentifier("session.pause")
                 Button {
-                    Task { await viewModel.finish() }
+                    Task { await viewModel.finish(userInitiated: true) }
                 } label: {
-                    Text(viewModel.isStopping ? "Finishing…" : "Finish")
+                    Text("Finish")
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                         .padding()
