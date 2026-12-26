@@ -267,6 +267,7 @@ struct Dependencies {
         return report.notice
     }
 
+    #if DEBUG
     /// Fresh temp database, scripted voice and extraction, in-memory secrets with a fake key.
     /// Selected by the `-uiTesting` launch argument.
     @MainActor static func uiTesting() throws -> Dependencies {
@@ -410,6 +411,7 @@ struct Dependencies {
         deps.launchNotice = repairArchive(store)
         return deps
     }
+    #endif
 
     /// Decision 10: files and rows a kill left behind go now, after the database opens and before any screen can
     /// add a photo (the sweep is not serialised with `add`). A failed sweep is logged and never stops launch:

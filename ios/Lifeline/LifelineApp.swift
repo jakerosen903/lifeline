@@ -56,7 +56,11 @@ final class AppModel {
 
     init() {
         do {
+            #if DEBUG
             let deps = CommandLine.arguments.contains("-uiTesting") ? try Dependencies.uiTesting() : try Dependencies.live()
+            #else
+            let deps = try Dependencies.live()
+            #endif
             self.deps = deps
             deletionPending = !deps.recordingDeletion.retryPending()
             notice = ShellNotice(deps.launchNotice)

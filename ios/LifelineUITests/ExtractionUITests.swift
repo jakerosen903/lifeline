@@ -96,6 +96,18 @@ final class ExtractionUITests: XCTestCase {
     }
 
     @MainActor
+    func testPrivacyExplainsAIWithoutAKey() {
+        let app = XCUIApplication.launchWithPeople(["-uiTesting-noKey"])
+        app.openSettings()
+        let privacy = app.buttons["settings.privacy"]
+        XCTAssertTrue(app.scrollIntoView(privacy))
+        privacy.tap()
+        XCTAssertTrue(app.staticTexts["privacy.recording"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.reveal(app.staticTexts["privacy.anthropic"]))
+        XCTAssertTrue(app.staticTexts["privacy.anthropic"].label.contains("Anthropic"))
+    }
+
+    @MainActor
     func testLegacyKeyStartsOffAndCanBeRemoved() {
         let app = XCUIApplication()
         app.launchArguments = ["-uiTesting", "-uiTesting-localOnly"]

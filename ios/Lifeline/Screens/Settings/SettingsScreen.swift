@@ -24,6 +24,15 @@ struct SettingsScreen: View {
                     StoryAISection(ai: ai)
                 }
 
+                Section {
+                    NavigationLink {
+                        StoryPrivacyScreen()
+                    } label: {
+                        Label("Privacy and AI", systemImage: "hand.raised")
+                    }
+                    .accessibilityIdentifier("settings.privacy")
+                }
+
                 SpeaksSection()
 
                 if hasHiddenQuestions || questionError {
@@ -58,5 +67,31 @@ struct SettingsScreen: View {
                 if backup == nil { backup = BackupViewModel(deps: deps, isSessionLive: isSessionLive) }
             }
         }
+    }
+}
+
+private struct StoryPrivacyScreen: View {
+    var body: some View {
+        List {
+            Section("On this iPhone") {
+                Text("Lifeline records audio and makes transcripts on this iPhone. You can record and listen without an AI account.")
+                    .accessibilityIdentifier("privacy.recording")
+                Text("Lifeline uses photos you choose for your stories. If you allow Contacts access, Lifeline matches names and pictures on this iPhone.")
+            }
+            Section("When you choose AI") {
+                Text("Lifeline sends eligible transcript text to Anthropic to suggest memories. The text can include names and other personal details you said. Lifeline leaves out audio, photos, your profile and your address book.")
+                Text("Lifeline keeps your API key in Keychain. Anthropic receives it with each request and may charge your account. Anthropic’s data retention terms apply to what you send.")
+                    .accessibilityIdentifier("privacy.anthropic")
+                Text("Turn off AI for new recordings or remove the key in Settings. Stopping processing prevents further requests. It can’t recall text already sent.")
+            }
+            Section("Your copies") {
+                Text("Your device backup may include transcripts. Lifeline excludes its recording and photo folders from device backups.")
+                Text("Delete a recording in Sessions. Hiding it only removes it from the timeline. Exports can include hidden recordings. Delete any copies you saved to Files separately.")
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .linenBackground()
+        .navigationTitle("Privacy and AI")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

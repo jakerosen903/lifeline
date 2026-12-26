@@ -22,7 +22,7 @@ struct StoryAISection: View {
                         .font(.subheadline.weight(.medium))
                         .accessibilityIdentifier("settings.localOnly")
                 }
-                Text("When this is on, Lifeline sends each new transcript to Anthropic after you tap Finish. Anthropic suggests memories. Audio and photos stay on your iPhone.")
+                Text("When this is on, Lifeline sends eligible text to Anthropic after you tap Finish. Audio and photos stay on your iPhone. API charges may apply.")
                     .font(.footnote)
             }
             .foregroundStyle(Theme.secondaryText)
@@ -62,7 +62,7 @@ struct StoryAISection: View {
                     .accessibilityIdentifier("settings.confirmProcessSkipped")
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Anthropic will use these transcripts to suggest memories. Audio and photos stay on your iPhone. This won’t turn on AI for new recordings.")
+                Text("Anthropic will use eligible text to suggest memories. API charges may apply. Audio and photos stay on your iPhone. This won’t turn on AI for new recordings.")
             }
             if !ai.isBusy, let status = ai.status {
                 Text(status).font(.subheadline)
@@ -71,7 +71,7 @@ struct StoryAISection: View {
         } header: {
             Text("Skipped recordings")
         } footer: {
-            Text("You can process saved transcripts once, even when AI for new recordings is off. Lifeline skips hidden recordings and those you excluded from AI.")
+            Text("You can process saved transcripts even when AI for new recordings is off. Lifeline skips hidden recordings and text excluded from AI.")
         }
     }
 
