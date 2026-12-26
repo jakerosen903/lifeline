@@ -36,20 +36,25 @@ final class LandingUITests: XCTestCase {
 
     @MainActor
     func testDateClueNeverBecomesTheClosingOrNextOpening() {
-        let app = launchToTimeline(arguments: ["-uiTesting-slow"])
+        let dir = FileManager.default.temporaryDirectory.appending(path: "lifeline-clue-\(UUID().uuidString)").path
+        let app = launchToTimeline(arguments: ["-uiTesting-db", dir, "-uiTesting-slow"])
         // Keeping the blue-door card leaves “before Maya climbed it” unresolved.
         recordToLanding(app)
         let closing = app.staticTexts["landing.closing"]
         XCTAssertTrue(app.scrollIntoView(closing))
         XCTAssertEqual(closing.label, "Thank you for today.")
         app.buttons["landing.done"].tap()
-        app.startSession(review: false)
-        let prompt = app.staticTexts["session.prompt"]
-        XCTAssertTrue(prompt.waitForExistence(timeout: 10))
-        XCTAssertEqual(prompt.label, "Start wherever you like.")
-        app.buttons["session.nudge"].tap()
-        XCTAssertTrue(app.waitForLabel(app.staticTexts["session.cue"], "When dinner was over, who stayed at the table?"))
-        app.finishSession()
+        XCTAssertTrue(app.waitHittable(app.buttons["home.start"], timeout: 10))
+        // Reopen the same story library with no scripted speech. The opening folds
+        // as soon as speech starts, so the check needs a genuinely quiet session.
+        app.terminate()
+        let again = launch(arguments: ["-uiTesting-db", dir, "-uiTesting-noTranscript"])
+        again.startSession(review: false)
+        let prompt = again.staticTexts["session.prompt"]
+        XCTAssertTrue(again.waitForLabel(prompt, "Start wherever you like."))
+        again.buttons["session.nudge"].tap()
+        XCTAssertTrue(again.waitForLabel(again.staticTexts["session.cue"], "When dinner was over, who stayed at the table?"))
+        again.finishSession()
     }
 
     @MainActor
@@ -216,6 +221,24 @@ final class LandingUITests: XCTestCase {
     }
 
     // MARK: - Heavy moments
+
+    @MainActor
+    func testDisclosureAfterRecognitionLossStillShowsTheFixedCard() {
+        let app = launchToTimeline(arguments: ["-uiTesting-heavy", "-uiTesting-speaks", "-uiTesting-loseRecognition"])
+        app.startSession(review: false)
+        XCTAssertTrue(app.waitForLabel(app.any("session.recording"), "Recording · Transcription unavailable", timeout: 12))
+        XCTAssertTrue(app.waitForLabel(app.staticTexts["session.disclosureText"], Self.disclosureText))
+        XCTAssertTrue(app.links["session.crisisLine"].exists || app.buttons["session.crisisLine"].exists)
+        XCTAssertFalse(app.buttons["session.nudge"].exists)
+        XCTAssertFalse(app.staticTexts["session.turn"].exists)
+        app.openTranscript()
+        XCTAssertTrue(app.waitForLabel(app.staticTexts["session.disclosureText"], Self.disclosureText))
+        XCTAssertFalse(app.staticTexts["transcript.turn"].exists)
+        app.buttons["session.disclosureOkay"].tap()
+        app.buttons["session.finish"].tap()
+        XCTAssertTrue(app.waitForLabel(app.staticTexts["landing.headline"], "Your recording is saved.", timeout: 10))
+        app.buttons["landing.done"].tap()
+    }
 
     @MainActor
     func testDisclosureCardShowsVerbatimAndLandsGently() {

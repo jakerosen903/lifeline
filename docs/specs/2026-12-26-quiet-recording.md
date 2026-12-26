@@ -18,6 +18,8 @@
 
 Quick stories have no spoken opener or automatic conversational turns. Where assisted processing and voice are both enabled, Settle in can reflect a short phrase from one completed thought at most once. Skip a qualified, incomplete or stale thought. Keep later safety checks and fixed safety, wrap-up and landing behavior. The local-only path makes no model requests. The service protocol and data access stay unchanged.
 
+If recognition fails, the voice cannot hear someone trying to interrupt. Stop all playback for the rest of the recording, including pending fixed lines. The session clock, recording and late extraction results continue independently. Display the fixed disclosure response and help link in both views, keep the ending controls available and preserve the usual landing. An interviewer check alone can suppress cues. Only extraction flags drive disclosure and stop effects.
+
 ## Verification
 
 Exercise six and thirty seconds of silence, speech starting during a request, a late partial or disclosure, a short final without a saved segment, unavailable transcription, the timer across interruptions, cancellation before recording, photo resizing, the transcript and review, and a saved recording after relaunch. Check VoiceOver, large text, Reduce Motion, headset changes and lock-screen recording on a beta device.

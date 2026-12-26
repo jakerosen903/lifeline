@@ -19,17 +19,21 @@ final class ExtractionUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Sounds like a memory"].waitForExistence(timeout: 15), "a memory card should appear")
         let blueDoorCard = app.staticTexts.matching(identifier: "card.title").matching(NSPredicate(format: "label == %@", "The blue door")).firstMatch
         XCTAssertTrue(blueDoorCard.exists)
-        app.buttons["card.add"].firstMatch.tap()
-        XCTAssertFalse(blueDoorCard.waitForExistence(timeout: 2), "the card goes once added")
+        let card = app.descendants(matching: .any).matching(identifier: "card.memory")
+            .containing(NSPredicate(format: "identifier == %@ AND label == %@", "card.title", "The blue door")).firstMatch
+        card.buttons["card.add"].firstMatch.tap()
+        XCTAssertTrue(blueDoorCard.waitForNonExistence(timeout: 5), "the card goes once added")
         app.finishSession()
 
         app.openSessions()
         let row = app.buttons["home.sessionRow"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         row.tap()
-        let memory = app.buttons["detail.memory"].firstMatch
-        XCTAssertTrue(memory.waitForExistence(timeout: 5), "the accepted memory shows in the session's detail")
-        XCTAssertTrue(memory.label.contains("The blue door"))
+        XCTAssertTrue(app.waitHittable(app.navigationBars.buttons["BackButton"], timeout: 5), "the detail is open")
+        // The lazy list places unanswered cards ahead of saved memories.
+        let memory = app.buttons.matching(identifier: "detail.memory")
+            .matching(NSPredicate(format: "label CONTAINS %@", "The blue door")).firstMatch
+        XCTAssertTrue(app.reveal(memory), "the accepted memory shows in the session's detail")
     }
 
     /// Nobody is on file, so Keep links "Maya" to a new person. The landing's person chip opens "Who is this?";

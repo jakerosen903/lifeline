@@ -46,8 +46,9 @@ public actor InterviewerLoop {
     /// Clear the candidate on any new activity, even at the very same clock tick.
     private var eligiblePause = false
     private var reflectionCandidate: SegmentID?
-    /// Stage `ended`: the session is landing and nothing more is offered.
-    private var ended = false
+    /// Spoken output is over. The recording, disclosure card and ending controls can
+    /// continue without recognition, but the person can no longer interrupt by voice.
+    private var voiceEnded = false
     /// Turns the policy held back. Disclosure texts first, then the wind-down line, then the gated turns;
     /// oldest first within each. Each waits for the one before it to be played.
     private var pending: [Queued] = []
@@ -167,7 +168,7 @@ public actor InterviewerLoop {
             await offerPending()
             askIfAwaiting()
         case .captureEnded, .transcriptionUnavailable, .failed:
-            ended = true
+            voiceEnded = true
             pending.removeAll()
             await invalidateReflection()
         case .segmentClosed(let transcript):
@@ -213,8 +214,9 @@ public actor InterviewerLoop {
     /// The stage is observed before the effect, so the policy judges the effect's turn in its stage.
     public func arc(_ effect: ArcEffect, stage: Stage) async {
         observe(.stage(stage))
+        guard !voiceEnded else { return }
         if stage == .ended {
-            ended = true
+            voiceEnded = true
             pending = []
             await invalidateReflection()
             return
@@ -309,6 +311,7 @@ public actor InterviewerLoop {
 
     /// A new turn goes behind the turns of its rank and ahead of every lower rank.
     private func enqueue(_ turn: Queued) {
+        guard !voiceEnded else { return }
         let rank = Self.rank(turn.kind)
         let index = pending.firstIndex { Self.rank($0.kind) > rank } ?? pending.endIndex
         pending.insert(turn, at: index)
@@ -316,6 +319,7 @@ public actor InterviewerLoop {
 
     /// Only a fixed response can wait for a second try. A reflection belongs to its original moment.
     private func requeue(_ turn: Queued) {
+        guard !voiceEnded else { return }
         guard turn.kind != .reflection else { return }
         let rank = Self.rank(turn.kind)
         let index = pending.firstIndex { Self.rank($0.kind) >= rank } ?? pending.endIndex
@@ -374,7 +378,7 @@ public actor InterviewerLoop {
     /// Offers the first pending turn. A refused turn that keeps its place waits for the next pause,
     /// turn end, resume or reply; one that does not is dropped, and the turn behind it is offered.
     private func offerPending() async {
-        while !ended, !suspended, playing == nil, let next = pending.first {
+        while !voiceEnded, !suspended, playing == nil, let next = pending.first {
             guard case .stayQuiet(let reason) = decide(next) else {
                 pending.removeFirst()
                 await hand(next)
@@ -467,7 +471,7 @@ public actor InterviewerLoop {
     /// is ahead of the loop, or the segment is left out of AI) is never sent: that segment counts as
     /// a failed check, which holds the gate until its flags arrive.
     private func askIfAwaiting() {
-        guard let service, call == nil, !ended, !suspended, playing == nil else { return }
+        guard let service, call == nil, !voiceEnded, !suspended, playing == nil else { return }
         let time = now()
         guard let segment = policy.segmentAwaitingCheck(at: time),
               policy.canCheckDuringStory || pending.contains(where: { $0.kind == .wrapUp }) else { return }
@@ -519,7 +523,7 @@ public actor InterviewerLoop {
                 log("[interviewer] \(ms) ms check only")
             } else if !reply.check.isClean {
                 log("[interviewer] \(ms) ms dropped: check not clean")
-            } else if ended || segment != reflectionCandidate {
+            } else if voiceEnded || segment != reflectionCandidate {
                 log("[interviewer] \(ms) ms dropped: stale")
             } else {
                 let checked = TurnChecks.reflection(reply, newest: newest, sessionWords: sessionWords)

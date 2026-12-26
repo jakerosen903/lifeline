@@ -20,6 +20,7 @@ public actor ScriptedVoiceSession: VoiceSession {
     private let script: [SegmentTranscript]
     private let intervalMs: Int
     private let minimumDurationMs: Int
+    private let loseRecognitionAfterScript: Bool
     private var continuation: AsyncStream<VoiceEvent>.Continuation?
     private var task: Task<Void, Never>?
     private var paused = false
@@ -40,7 +41,9 @@ public actor ScriptedVoiceSession: VoiceSession {
     private var clockMs: Milliseconds = 0
     private var playing: Playing?
 
-    public init(script: [SegmentTranscript] = ScriptedVoiceSession.sampleScript, intervalMs: Int = 1_500, minimumDurationMs: Int = 0) {
+    public init(script: [SegmentTranscript] = ScriptedVoiceSession.sampleScript, intervalMs: Int = 1_500,
+                minimumDurationMs: Int = 0, loseRecognitionAfterScript: Bool = false) {
+        self.loseRecognitionAfterScript = loseRecognitionAfterScript
         self.minimumDurationMs = minimumDurationMs
         self.script = script
         self.intervalMs = intervalMs
@@ -58,7 +61,7 @@ public actor ScriptedVoiceSession: VoiceSession {
         c.yield(.firstWrite(throughMs: 100))
         c.yield(self.script.isEmpty ? .transcriptionUnavailable : .transcriptionReady)
         let script = self.script, intervalMs = self.intervalMs
-        task = Task { [weak self] in
+        task = Task { [weak self, loseRecognitionAfterScript] in
             for segment in script {
                 try? await Task.sleep(for: .milliseconds(intervalMs))
                 guard !Task.isCancelled else { return }
@@ -72,6 +75,11 @@ public actor ScriptedVoiceSession: VoiceSession {
                 try? await Task.sleep(for: .milliseconds(intervalMs / 3))
                 c.yield(.userPaused(afterMs: segment.range.end))
                 await self?.close(segment)
+            }
+            // Leave recording active while the last segment's extraction is outstanding.
+            if loseRecognitionAfterScript, !script.isEmpty, !Task.isCancelled {
+                await self?.cutTurn()
+                c.yield(.transcriptionUnavailable)
             }
         }
         return stream

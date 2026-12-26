@@ -217,11 +217,9 @@ final class InterviewerUITests: XCTestCase {
         XCTAssertFalse(text(app, "transcript.turn", "In 1998 every summer").exists)
     }
 
-    /// At the planned length (8 s under UI testing) the arc winds down, and the wrap-up waits for a check
-    /// of a segment stored after the last turn. Slow script: the second segment closes at about
-    /// 7 s; the planned length fires between 8 and 9 s on the arc's one-second tick; the third segment pauses
-    /// at about 10 s, its check-only call goes out after the 0.3 s grace, and the wrap-up is spoken then.
-    /// The margin is the planned length firing before about 10.3 s, when the third segment is asked about.
+    /// At the planned length (8 s under UI testing), a clean check on a segment after
+    /// the last turn permits the wrap-up. The second segment may already have cleared
+    /// that check when the clock ticks, or the next pause can supply it.
     @MainActor
     func testTheWrapUpIsSpokenAtThePlannedLength() {
         let app = launchToTimeline(arguments: ["-uiTesting-speaks", "-uiTesting-slow"])

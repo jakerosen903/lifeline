@@ -1124,6 +1124,27 @@ private func wrapUpInsideTheGrace(_ h: Harness) async {
     #expect(h.spoken.isEmpty)
 }
 
+@Test func transcriptionLossStopsQueuedAndLateFixedSpeechEvenAfterResume() async {
+    let service = TestInterviewer([.success(noTurn)])
+    let h = Harness(service: service)
+    await wrapUpInsideTheGrace(h)
+    h.refuses(true)
+    await h.loop.arc(.showDisclosureCard(.past), stage: .windDown)
+    #expect(h.refused.map(\.kind) == [.disclosure], "the disclosure is waiting to retry")
+
+    await h.loop.voice(.paused)
+    await h.loop.voice(.transcriptionUnavailable)
+    h.refuses(false)
+    await h.loop.voice(.resumed)
+    h.at(9.5); await h.gracePasses(expecting: 2)
+    #expect(h.spoken.isEmpty, "resuming capture cannot replay a disclosure or wind-down")
+    #expect(await service.requests.isEmpty, "the pending spoken wrap-up no longer needs a check")
+
+    await h.loop.arc(.showDisclosureCard(.present), stage: .windDown)
+    await h.loop.arc(.offerWrapUp(.wantsToStop), stage: .windDown)
+    #expect(h.spoken.isEmpty, "late arc effects stay on screen")
+}
+
 @Test func aShortEchoCannotRemoveNegationOrDoubt() async {
     for story in ["I never liked school.", "I didn’t say I liked school.", "Maybe I liked school.",
                   "I could have liked school.", "She may’ve liked school.", "She might’ve liked school."] {
