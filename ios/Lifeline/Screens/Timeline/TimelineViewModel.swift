@@ -368,6 +368,12 @@ final class TimelineViewModel {
         if next != card { card = next }
     }
 
+    /// A disclosure can arrive while a batch is still running. Recheck just
+    /// the suggestions and never leave a stale prompt visible after a read error.
+    func refreshWaitingCards() {
+        waiting = (try? waitingCards()) ?? []
+    }
+
     /// Pending cards across visible sessions, newest session first, plus names still open. A kept
     /// card open on screen stays as it is.
     private func waitingCards() throws -> [Card] {

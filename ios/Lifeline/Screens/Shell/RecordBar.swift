@@ -49,7 +49,7 @@ struct RecordBar: View {
                     if !home.deps.allowsProcessing {
                         HStack {
                             Text(label)
-                            Text("Local only").font(.caption).foregroundStyle(.secondary)
+                            Text(home.deps.processesNewStories(about: home.context) ? "AI after Finish" : "Local only").font(.caption).foregroundStyle(.secondary)
                         }
                         .fixedSize()
                     }
@@ -66,7 +66,7 @@ struct RecordBar: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(label))
-        .accessibilityHint(home.deps.allowsProcessing ? "" : "Records on this iPhone only")
+        .accessibilityHint(home.deps.processesNewStories(about: home.context) ? "AI suggestions after Finish" : "Records on this iPhone only")
     }
 
     private var moreMenu: some View {

@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import Testing
 @testable import LifelineKit
 
@@ -84,6 +85,50 @@ private func memoryPayload(_ text: String, continues: CandidateID? = nil) throws
     let stored = try #require(try repo.fetch(c.id))
     #expect(stored.status == .dismissed && stored.rejection == "quote not in segment")
     #expect(try repo.pending(in: session).isEmpty)
+}
+
+@Test func disclosureAcknowledgementRollsBackOnTheSecondWriteAndCanRetry() throws {
+    let db = try AppDatabase.inMemory()
+    let store = ExtractionStore(db)
+    let repo = store.candidates
+    let (session, parts) = try StoreFixtures.session(in: store.sessions, segments: ["first", "second"])
+    let ids = try [DisclosureKind.past, .present].enumerated().map { index, kind in
+        let flags = Flags(disclosure: kind, wantsToStop: false, wantsToChangeSubject: false)
+        let flag = StoreFixtures.candidate(parts[index].id, kind: .flag, payload: try CandidatePayload.encode(flags))
+        try repo.insert(flag)
+        return flag.id
+    }
+    let memory = StoreFixtures.candidate(parts[1].id, ordinal: 1)
+    try repo.insert(memory)
+    try db.writer.write { db in
+        try db.execute(sql: """
+            CREATE TRIGGER fail_second BEFORE UPDATE OF status ON candidate WHEN NEW.id = '\(ids[1].rawValue)'
+            BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END
+            """)
+    }
+    #expect(throws: DatabaseError.self) { try repo.acknowledgeDisclosures(ids) }
+    #expect(try repo.pending(in: session).map(\.id) == ids + [memory.id])
+    #expect(try repo.visiblePending().isEmpty)
+    try db.writer.write { try $0.execute(sql: "DROP TRIGGER fail_second") }
+    try repo.acknowledgeDisclosures(ids)
+    #expect(try repo.visiblePending().map(\.id) == [memory.id])
+}
+
+@Test func disclosureAcknowledgementRequiresPendingFlagsAndLeavesALaterEscalationAlone() throws {
+    let store = try ExtractionStore(.inMemory())
+    let repo = store.candidates
+    let (session, parts) = try StoreFixtures.session(in: store.sessions, segments: ["first", "second"])
+    let first = StoreFixtures.candidate(parts[0].id, kind: .flag)
+    let later = StoreFixtures.candidate(parts[1].id, kind: .flag)
+    let memory = StoreFixtures.candidate(parts[1].id, ordinal: 1)
+    for row in [first, later, memory] { try repo.insert(row) }
+    #expect(throws: CandidateRepository.Error.statusChanged) { try repo.acknowledgeDisclosures([first.id, memory.id]) }
+    #expect(try repo.fetch(first.id)?.status == .pending)
+    try repo.acknowledgeDisclosures([first.id])
+    #expect(try repo.fetch(first.id)?.status == .accepted)
+    #expect(try repo.visiblePending().isEmpty)
+    #expect(throws: CandidateRepository.Error.statusChanged) { try repo.acknowledgeDisclosures([later.id, first.id]) }
+    #expect(try repo.pending(in: session).map(\.id) == [later.id, memory.id])
 }
 
 @Test func batchInsertIsAllOrNothingAndSetsTheSegmentStatus() throws {

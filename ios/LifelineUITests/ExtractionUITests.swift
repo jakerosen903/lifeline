@@ -96,19 +96,39 @@ final class ExtractionUITests: XCTestCase {
     }
 
     @MainActor
-    func testLegacyKeyCanBeRemovedButCannotEnableAI() {
+    func testPrivacyExplainsAIWithoutAKey() {
+        let app = XCUIApplication.launchWithPeople(["-uiTesting-noKey"])
+        app.openSettings()
+        let privacy = app.buttons["settings.privacy"]
+        XCTAssertTrue(app.scrollIntoView(privacy))
+        privacy.tap()
+        XCTAssertTrue(app.staticTexts["privacy.recording"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.reveal(app.staticTexts["privacy.anthropic"]))
+        XCTAssertTrue(app.staticTexts["privacy.anthropic"].label.contains("Anthropic"))
+    }
+
+    @MainActor
+    func testLegacyKeyStartsOffAndCanBeRemoved() {
         let app = XCUIApplication()
         app.launchArguments = ["-uiTesting", "-uiTesting-localOnly"]
         app.launch()
         app.skipFirstOpen()
         app.openSettings()
-        XCTAssertTrue(app.reveal(app.buttons["settings.apiKeyRemove"]))
-        XCTAssertFalse(app.textFields["settings.apiKey"].exists)
+        let toggle = app.switches["settings.aiEnabled"]
+        XCTAssertTrue(app.reveal(toggle))
+        XCTAssertEqual(toggle.value as? String, "0", "A stored key alone does not authorize processing")
+        XCTAssertTrue(app.scrollIntoView(app.buttons["settings.apiKeyRemove"]))
+        XCTAssertFalse(app.secureTextFields["settings.apiKey"].exists)
         app.buttons["settings.apiKeyRemove"].tap()
-        let remove = app.buttons["Remove key"]
+        let remove = app.buttons["Remove key"].firstMatch
         XCTAssertTrue(remove.waitForExistence(timeout: 5))
         remove.tap()
         XCTAssertTrue(app.buttons["settings.apiKeyRemove"].waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.descendants(matching: .any)["settings.localOnly"].exists)
+        XCTAssertTrue(app.reveal(app.secureTextFields["settings.apiKey"]))
+        app.buttons["settings.done"].tap()
+        app.openSettings()
+        XCTAssertTrue(app.reveal(toggle))
+        XCTAssertFalse(toggle.isEnabled, "New stories need a key before they can be processed")
+        XCTAssertTrue(app.reveal(app.any("settings.localOnly")))
     }
 }

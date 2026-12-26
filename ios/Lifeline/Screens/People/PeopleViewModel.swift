@@ -16,6 +16,7 @@ final class PeopleViewModel {
     private(set) var error: String?
     let cards: CardHandler
     private let deps: Dependencies
+    var disclosureRevision: Int? { deps.storyAI?.disclosureRevision }
 
     init(deps: Dependencies) {
         self.deps = deps
@@ -39,6 +40,7 @@ final class PeopleViewModel {
                                  relation: PeopleRepository.relationLabel(aliases: aliases))
             }
         } catch {
+            queue = []
             self.error = error.localizedDescription
         }
     }

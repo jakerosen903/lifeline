@@ -48,7 +48,7 @@ struct YourCopySection: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(summary).font(.footnote).foregroundStyle(Theme.ink).accessibilityIdentifier("restore.summary")
                     Text("Replace your Lifeline library on this phone with this copy?").font(.subheadline)
-                    Text("Lifeline checks the copy and saves your current library to Files first.").font(.footnote).foregroundStyle(Theme.secondaryText)
+                    Text("Before replacing your library, Lifeline checks this file and saves a backup in the app.").font(.footnote).foregroundStyle(Theme.secondaryText)
                     HStack {
                         Button("Replace", role: .destructive) { viewModel.confirmRestore() }
                             .buttonStyle(.borderedProminent)

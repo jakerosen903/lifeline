@@ -11,6 +11,7 @@ final class LandingViewModel: Identifiable {
     /// What the live arc knew at Finish; storage can add to it (a flag that arrived after).
     private let liveWeight: SessionWeight
     private(set) var weight: SessionWeight
+    private(set) var disclosures: [CandidateID] = []
     var heavy: Bool { weight.heavy }
     var presentDanger: Bool { weight.presentDanger }
     private(set) var rows: [LandingRow] = []
@@ -73,7 +74,9 @@ final class LandingViewModel: Identifiable {
             hasTranscript = !segments.isEmpty
             // A telling merged into an older memory is a kept moment of this session too (M4.1).
             let kept = try store.memories.spans(in: session.id)
-            let possible = try store.candidates.pending(in: session.id).compactMap { candidate -> (Candidate, MemoryOut)? in
+            let waiting = try store.candidates.pending(in: session.id)
+            disclosures = waiting.filter { $0.kind == .flag }.map(\.id)
+            let possible = waiting.compactMap { candidate -> (Candidate, MemoryOut)? in
                 guard let out = CandidatePayload.memory(candidate) else { return nil }
                 return (candidate, out)
             }
@@ -131,7 +134,10 @@ final class LandingViewModel: Identifiable {
     /// recording was heavy or a serious disclosure showed (PB36): then the next quiet landing asks. On a yes the
     /// app looks at this recording's new people again (plan decision 7), then the chips and the guess line read again.
     /// Not heavy, no serious disclosure, and sorting done: a flag from a segment still sorting could make it heavy.
-    var isQuietForContacts: Bool { !heavy && !presentDanger && stillSorting == nil }
+    var processingState: StoryAI.State? { deps.storyAI?.states[session.id] }
+    var isQuietForContacts: Bool {
+        !heavy && !presentDanger && stillSorting == nil && processingState?.isInProgress != true
+    }
 
     func askForContactsIfDue() async {
         let prompt = ContactsAccessPrompt(deps: deps)

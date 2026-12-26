@@ -14,7 +14,7 @@ final class BackupViewModel {
     private(set) var savedRescueCopy = false
     private(set) var lastExport: BackupExport.Receipt?
     /// The copy the person picked, waiting on "Replace everything…?".
-    var confirming: (url: URL, manifest: BackupManifest)?
+    private var confirming: Backup.RestoreSelection?
     private(set) var relaunchText: String?
     private(set) var error: String?
     private let deps: Dependencies
@@ -138,11 +138,8 @@ final class BackupViewModel {
             do {
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                let local = FileManager.default.temporaryDirectory.appending(path: "restore-\(UUID().uuidString).lifeline")
-                try? FileManager.default.removeItem(at: local)
-                try FileManager.default.copyItem(at: url, to: local)
-                let manifest = try Backup.inspect(local)
-                await MainActor.run { self?.progressText = nil; self?.confirming = (local, manifest); self?.error = nil }
+                let selection = try Backup.RestoreSelection(copying: url)
+                await MainActor.run { self?.progressText = nil; self?.confirming = selection; self?.error = nil }
             } catch {
                 await MainActor.run { self?.progressText = nil; self?.error = "That is not a Lifeline copy: \(error.localizedDescription)" }
             }
@@ -159,11 +156,10 @@ final class BackupViewModel {
         progressText = "Checking the copy and saving your current archive…"
         let root = deps.audioRoot, database = deps.database, photos = deps.photos
         Task.detached(priority: .userInitiated) { [weak self] in
-            defer { try? FileManager.default.removeItem(at: confirming.url) }
             // The safety copy is a copy too.
             await Self.sweepPhotos(photos)
             do {
-                _ = try Backup.stage(confirming.url, root: root, appVersion: Dependencies.appVersion, database: database,
+                try confirming.stage(root: root, appVersion: Dependencies.appVersion, database: database,
                                      safetyCopyDirectory: try Backup.safetyCopyDirectory())
                 await MainActor.run {
                     self?.progressText = nil
@@ -191,7 +187,6 @@ final class BackupViewModel {
     }
 
     func cancelRestore() {
-        if let url = confirming?.url { try? FileManager.default.removeItem(at: url) }
         confirming = nil
     }
 }

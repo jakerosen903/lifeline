@@ -2,6 +2,22 @@
 
 One entry per decision. Newest first. Status is Decided, Open, or Superseded.
 
+## 2026-12-26 · Prepare the iPhone beta for TestFlight
+
+**Status** Decided for the beta. The generated project targets iPhone, as specified for V1. The project sets both version numbers. Only Debug builds can start a scripted session.
+
+The privacy manifest describes app preferences and file access inside the app container. It declares optional transcript text as user content used for app functionality. Anthropic receives requests under the person's API key. Settings explains the charges, device backups and exported copies.
+
+Keep a private copy of a selected restore file only while checking and staging it. Release that copy on failure, cancellation or dismissal. At launch, clean up abandoned temporary restore files. Keep the original in Files and the safety copy in the app's Documents directory.
+
+## 2026-12-26 · Optional AI suggestions after Finish
+
+**Status** Decided for the beta. This updates the [December 20 processing decision](#2026-12-20--local-recording-beta). See the [recording spec](specs/2026-12-20-local-beta.md#processing).
+
+Save the original first. Show saving and AI progress separately so people can play the recording or leave while suggestions arrive. **Use AI for new recordings** starts off, even with a saved API key. **Process skipped recordings** asks for confirmation once for the eligible recordings shown and leaves the switch alone. Launch and restore never send a backlog. Only eligible transcript segments go to Anthropic. The live app keeps its on-device prompts and does not start an AI interviewer.
+
+An excluded page subject keeps the whole recording local, even before the subject has a link to a transcript segment. After Finish, the first serious disclosure and any escalation from past to present put the existing fixed response ahead of suggestions. The saved flag waits for **Okay** in the recording, including after a relaunch. Acknowledging it keeps the flag available to the gentle closing and contact prompt rules.
+
 ## 2026-12-25 · Preview a photo before recording
 
 **Status** Proposed for the local beta. See [photo story preview](specs/2026-12-25-photo-story-preview.md).
@@ -40,7 +56,7 @@ Finish and Sessions share one confirmation and deletion operation. The database 
 
 ## 2026-12-20 · Local recording beta
 
-**Status** Decided for this beta. See [the recording spec](specs/2026-12-20-local-beta.md).
+**Status** Decided for this beta. The [December 26 decision](#2026-12-26--optional-ai-suggestions-after-finish) supersedes the restriction on optional memory suggestions. See [the recording spec](specs/2026-12-20-local-beta.md).
 
 The live iOS app records and plays originals with on-device transcription when available. It does not start AI services, including on upgrade or restore. A saved key cannot authorize a story. Earlier API setup and automatic backlog processing are suspended. Scripted tests retain their local substitutes. The CLI is independent.
 

@@ -56,7 +56,11 @@ final class AppModel {
 
     init() {
         do {
+            #if DEBUG
             let deps = CommandLine.arguments.contains("-uiTesting") ? try Dependencies.uiTesting() : try Dependencies.live()
+            #else
+            let deps = try Dependencies.live()
+            #endif
             self.deps = deps
             deletionPending = !deps.recordingDeletion.retryPending()
             notice = ShellNotice(deps.launchNotice)
@@ -68,6 +72,10 @@ final class AppModel {
             let timeline = TimelineViewModel(deps: deps, home: home)
             self.timeline = timeline
             home.onSessionEnded = { [weak timeline] in timeline?.refresh() }
+            deps.storyAI?.onUpdate = { [weak timeline, weak home] in
+                home?.refresh()
+                timeline?.refresh()
+            }
             if let session = try deps.sessions.unlandedSessions().first {
                 if crashed.contains(where: { $0.id == session.id }) { print("[lifeline] resuming a session cut short") }
                 home.present(landing: LandingViewModel(resuming: session, deps: deps))

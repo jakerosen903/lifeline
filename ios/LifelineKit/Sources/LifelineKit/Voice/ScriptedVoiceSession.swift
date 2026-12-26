@@ -19,6 +19,7 @@ public actor ScriptedVoiceSession: VoiceSession {
 
     private let script: [SegmentTranscript]
     private let intervalMs: Int
+    private let finishDelay: Duration
     private var continuation: AsyncStream<VoiceEvent>.Continuation?
     private var task: Task<Void, Never>?
     private var paused = false
@@ -26,9 +27,10 @@ public actor ScriptedVoiceSession: VoiceSession {
     private var clockMs: Milliseconds = 0
     private var playing: Playing?
 
-    public init(script: [SegmentTranscript] = ScriptedVoiceSession.sampleScript, intervalMs: Int = 1_500) {
+    public init(script: [SegmentTranscript] = ScriptedVoiceSession.sampleScript, intervalMs: Int = 1_500, finishDelay: Duration = .zero) {
         self.script = script
         self.intervalMs = intervalMs
+        self.finishDelay = finishDelay
     }
 
     public func start(writingTo audioURL: URL) async throws -> AsyncStream<VoiceEvent> {
@@ -64,6 +66,7 @@ public actor ScriptedVoiceSession: VoiceSession {
         cutTurn()
         continuation?.finish()
         continuation = nil
+        if finishDelay > .zero { try await Task.sleep(for: finishDelay) }
     }
 
     public func pause() async throws {

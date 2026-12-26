@@ -4,7 +4,7 @@ import UIKit
 import Synchronization
 
 /// The composition root. Everything the screens need, wired once at launch.
-/// The live beta has no AI services. Only the UI harness supplies scripted processing.
+/// Live AI reads an opted-in transcript after Finish. In-session services are scripted only.
 struct Dependencies {
     let sessions: SessionRepository
     let profile: ProfileRepository
@@ -19,7 +19,7 @@ struct Dependencies {
     let requestMicrophone: @Sendable () async -> Bool
     /// Opens this app's page in system Settings. Under `-uiTesting` it does nothing, so the test stays in the app.
     let openSettings: @Sendable () -> Void
-    /// Settings can remove a key left by an older version. It never enables processing.
+    /// Having a saved key alone never enables processing.
     let secrets: any SecretStore
     struct Processing: Sendable {
         let extraction: any ExtractionService
@@ -28,6 +28,10 @@ struct Dependencies {
         let duplicates: DuplicatePass
     }
     let processing: Processing?
+    let storyAI: StoryAI?
+    @MainActor func processesNewStories(about subject: SessionSubject?) -> Bool {
+        subject?.excludedFromAI != true && (allowsProcessing || storyAI?.enabled == true)
+    }
     var allowsProcessing: Bool { processing != nil }
     var worker: SortingWorker? { processing?.worker }
     var interviewer: (any InterviewerService)? { processing?.interviewer }
@@ -173,7 +177,7 @@ struct Dependencies {
                         onStopped: { if let queue { Task { await queue.drain() } } }))
     }
 
-    static func live() throws -> Dependencies {
+    @MainActor static func live() throws -> Dependencies {
         if LifelineSpeaks.isOn { AVSpeechVoiceOutput.prepareVoice() }
         let root = try AudioLocation.defaultRoot()
         // A restore the person staged is applied now, before anything opens the database (M6).
@@ -195,6 +199,13 @@ struct Dependencies {
         let reporter = SortingReporter()
         let library = PhotoLibrary(root: root, photos: store.photos)
         let contacts = SystemContactsDirectory()
+        let secrets = KeychainSecretStore()
+        var config = ExtractorConfig.default
+        config.maxAttempts = 1
+        let service = AnthropicExtractionService(config: config) {
+            guard !Task.isCancelled else { return nil }
+            return try? secrets.read(.anthropicAPIKey)
+        }
         return Dependencies(
             sessions: sessions,
             profile: ProfileRepository(db),
@@ -222,8 +233,9 @@ struct Dependencies {
                     if let url = URL(string: UIApplication.openSettingsURLString) { await UIApplication.shared.open(url) }
                 }
             },
-            secrets: KeychainSecretStore(),
+            secrets: secrets,
             processing: nil,
+            storyAI: StoryAI(store: store, secrets: secrets, service: service, defaults: .standard),
             database: db,
             extractionStore: store,
             actions: actions,
@@ -255,9 +267,10 @@ struct Dependencies {
         return report.notice
     }
 
+    #if DEBUG
     /// Fresh temp database, scripted voice and extraction, in-memory secrets with a fake key.
     /// Selected by the `-uiTesting` launch argument.
-    static func uiTesting() throws -> Dependencies {
+    @MainActor static func uiTesting() throws -> Dependencies {
         // `-uiTesting-db <dir>` reuses one directory across a terminate and relaunch (crash-resume tests).
         let args = CommandLine.arguments
         let root: URL
@@ -313,13 +326,14 @@ struct Dependencies {
             speaks: { args.contains("-uiTesting-speaks") && LifelineSpeaks.isOn },
             makeVoiceSession: { _, onStatus in
                 onStatus(.ready)
-                if args.contains("-uiTesting-noTranscript") { return ScriptedVoiceSession(script: []) }
+                let finishDelay: Duration = args.contains("-uiTesting-slowFinish") ? .seconds(3) : .zero
+                if args.contains("-uiTesting-noTranscript") { return ScriptedVoiceSession(script: [], finishDelay: finishDelay) }
                 // `-uiTesting-slow`: a segment every few seconds, for tests that act between segments.
                 if args.contains("-uiTesting-followUps") { return ScriptedVoiceSession(script: ScriptedVoiceSession.followUpScript, intervalMs: 800) }
                 if args.contains("-uiTesting-entities") { return ScriptedVoiceSession(script: ScriptedVoiceSession.entityScript, intervalMs: 800) }
                 // `-uiTesting-twoRobyns`: one line with two people named Robyn (PC-d).
                 if args.contains("-uiTesting-twoRobyns") { return ScriptedVoiceSession(script: ScriptedVoiceSession.twoRobynsScript, intervalMs: 800) }
-                return ScriptedVoiceSession(intervalMs: args.contains("-uiTesting-slow") ? 2_500 : 800)
+                return ScriptedVoiceSession(intervalMs: args.contains("-uiTesting-slow") ? 2_500 : 800, finishDelay: finishDelay)
             },
             activateAudio: {
                 let shouldFail = failFirstActivation.withLock { pending in
@@ -339,6 +353,7 @@ struct Dependencies {
             openSettings: {},
             secrets: secrets,
             processing: processing,
+            storyAI: localOnly ? StoryAI(store: store, secrets: secrets, service: scripted) : nil,
             database: db,
             extractionStore: store,
             actions: actions,
@@ -396,6 +411,7 @@ struct Dependencies {
         deps.launchNotice = repairArchive(store)
         return deps
     }
+    #endif
 
     /// Decision 10: files and rows a kill left behind go now, after the database opens and before any screen can
     /// add a photo (the sweep is not serialised with `add`). A failed sweep is logged and never stops launch:

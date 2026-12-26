@@ -58,6 +58,7 @@ struct PeopleScreen: View {
         .linenBackground()
         .navigationTitle("People")
         .onAppear { viewModel.refresh() }
+        .onChange(of: viewModel.disclosureRevision) { viewModel.refresh() }
         .alert("Fix the name", isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } }), presenting: editing) { row in
             TextField("Name", text: $draftName)
                 .autocorrectionDisabled()

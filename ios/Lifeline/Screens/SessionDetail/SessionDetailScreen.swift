@@ -20,16 +20,22 @@ struct SessionDetailScreen: View {
 
     var body: some View {
         List {
+            if !viewModel.disclosures.isEmpty {
+                SavedDisclosureCard(ids: viewModel.disclosures, deps: viewModel.deps, refresh: viewModel.refresh)
+                    .listRowBackground(Color.clear)
+            }
             RecordingPlayerRow(session: viewModel.session, hasTranscript: !viewModel.segments.isEmpty,
                                player: viewModel.player, deps: viewModel.deps, startMs: startMs)
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-            if viewModel.photoCard.card != nil {
+            StoryProcessingStatus(state: viewModel.deps.storyAI?.states[viewModel.session.id])
+                .listRowBackground(Color.clear)
+            if viewModel.disclosures.isEmpty, viewModel.photoCard.card != nil {
                 PhotoCard(viewModel: viewModel.photoCard, cache: viewModel.deps.photoImages)
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
             }
-            if !viewModel.waiting.isEmpty {
+            if viewModel.disclosures.isEmpty && !viewModel.waiting.isEmpty {
                 Section("Waiting for you") {
                     CardStack(cards: viewModel.waiting, handler: viewModel.cards,
                               onAccept: { viewModel.accept($0) }, onChange: { viewModel.change($0) }, onDismiss: { viewModel.dismiss($0) },
@@ -120,6 +126,7 @@ struct SessionDetailScreen: View {
             if let onDeleted { onDeleted() } else { dismiss() }
         })
         .onAppear { viewModel.refresh() }
+        .onChange(of: viewModel.deps.storyAI?.states[viewModel.session.id]) { viewModel.refresh() }
         .onDisappear { viewModel.stop() }
         .navigationDestination(item: Binding(get: { viewModel.openedEntity }, set: { viewModel.openedEntity = $0 })) { entity in
             EntityScreen(viewModel: EntityViewModel(entity: entity, deps: viewModel.deps)) { viewModel.refresh() }

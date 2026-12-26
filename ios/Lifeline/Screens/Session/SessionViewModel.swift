@@ -103,7 +103,7 @@ final class SessionViewModel: Identifiable {
     var startedAt: Date { state.startedAt ?? .now }
     var recordingLabel: String {
         if startError != nil { return "Recording stopped" }
-        if isStopping { return "Saving recording…" }
+        if isStopping { return state.startedAt == nil ? "Stopping…" : "Saving your recording…" }
         switch state.capturePhase {
         case .preparing: return "Preparing microphone…"
         case .recording: return state.transcriptionState == .unavailable ? "Recording · Transcription unavailable" : "Recording"
@@ -130,7 +130,7 @@ final class SessionViewModel: Identifiable {
 
     /// The recording label owns interruptions and unavailable speech. Never leave a stale download hint.
     var statusLine: String? {
-        if startError != nil { return nil }
+        if isStopping || startError != nil { return nil }
         if let error = state.error ?? stopError ?? cards.error { return error }
         if state.transcriptionState == .unavailable { return nil }
         if transcriberStatus == .needsDownload { return "Getting the speech model ready…" }
@@ -235,7 +235,7 @@ final class SessionViewModel: Identifiable {
     }
 
     /// Finish: stops capture, writes the row, returns at once. Sorting carries on behind the landing.
-    func finish(cancelIfEmpty: Bool = false) async {
+    func finish(cancelIfEmpty: Bool = false, userInitiated: Bool = false) async {
         guard let recorder, !isStopping else { return }
         isStopping = true
         if captureStart != nil { apply(arc.apply(.finish, now: .now)) }
@@ -253,6 +253,11 @@ final class SessionViewModel: Identifiable {
         observation?.cancel()
         cardObservation?.cancel()
         state = await recorder.state
+        // A timeout, failed write or Cancel may still preserve audio. Only a Finish tap
+        // authorizes automatic suggestions for this recording.
+        if userInitiated, !cancelIfEmpty, startError == nil, let id = state.sessionID, case .saved = state.capturePhase {
+            deps.storyAI?.finishedRecording(id)
+        }
         landed = startError == nil
     }
 

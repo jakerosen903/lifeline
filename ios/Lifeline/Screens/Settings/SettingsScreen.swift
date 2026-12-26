@@ -1,15 +1,12 @@
 import LifelineKit
 import SwiftUI
 
-/// Voice, on-device processing, profile and backup controls.
+/// Voice, story processing, profile and backup controls.
 struct SettingsScreen: View {
     let deps: Dependencies
     /// True while a session is live or unlanded; export and restore wait for it (M6).
     var isSessionLive: () -> Bool = { false }
     @Environment(\.dismiss) private var dismiss
-    @State private var hasLegacyKey = false
-    @State private var keyError: String?
-    @State private var confirmRemoval = false
     @State private var hasHiddenQuestions = false
     @State private var questionError = false
     @State private var backup: BackupViewModel?
@@ -23,21 +20,17 @@ struct SettingsScreen: View {
                     dismiss()
                 })
 
-                if !deps.allowsProcessing {
-                    Section("Story processing") {
-                        Label("Local only", systemImage: "iphone")
-                            .accessibilityIdentifier("settings.localOnly")
-                        Text("Your iPhone can transcribe recordings when speech recognition is available. Lifeline won’t send new or saved stories to AI.")
-                            .font(.footnote)
-                        if hasLegacyKey {
-                            Button("Remove old API key", role: .destructive) { confirmRemoval = true }
-                                .accessibilityIdentifier("settings.apiKeyRemove")
-                                .confirmationDialog("Remove the unused key from this iPhone?", isPresented: $confirmRemoval, titleVisibility: .visible) {
-                                    Button("Remove key", role: .destructive) { removeKey() }
-                                }
-                        }
-                        if let keyError { Text(keyError).font(.footnote) }
+                if let ai = deps.storyAI {
+                    StoryAISection(ai: ai)
+                }
+
+                Section {
+                    NavigationLink {
+                        StoryPrivacyScreen()
+                    } label: {
+                        Label("Privacy and AI", systemImage: "hand.raised")
                     }
+                    .accessibilityIdentifier("settings.privacy")
                 }
 
                 SpeaksSection()
@@ -70,22 +63,35 @@ struct SettingsScreen: View {
             .onAppear {
                 do { hasHiddenQuestions = try !deps.promptLog.mutedIDs().isEmpty }
                 catch { questionError = true }
-                if !deps.allowsProcessing {
-                    do { hasLegacyKey = try deps.secrets.read(.anthropicAPIKey) != nil }
-                    catch { keyError = "Couldn’t check for an old API key. Try opening Settings again." }
-                }
+                deps.storyAI?.refresh()
                 if backup == nil { backup = BackupViewModel(deps: deps, isSessionLive: isSessionLive) }
             }
         }
     }
+}
 
-    private func removeKey() {
-        do {
-            try deps.secrets.delete(.anthropicAPIKey)
-            hasLegacyKey = false
-            keyError = nil
-        } catch {
-            keyError = "Couldn’t remove the old key. Try again."
+private struct StoryPrivacyScreen: View {
+    var body: some View {
+        List {
+            Section("On this iPhone") {
+                Text("Lifeline records audio and makes transcripts on this iPhone. You can record and listen without an AI account.")
+                    .accessibilityIdentifier("privacy.recording")
+                Text("Lifeline uses photos you choose for your stories. If you allow Contacts access, Lifeline matches names and pictures on this iPhone.")
+            }
+            Section("When you choose AI") {
+                Text("Lifeline sends eligible transcript text to Anthropic to suggest memories. The text can include names and other personal details you said. Lifeline leaves out audio, photos, your profile and your address book.")
+                Text("Lifeline keeps your API key in Keychain. Anthropic receives it with each request and may charge your account. Anthropic’s data retention terms apply to what you send.")
+                    .accessibilityIdentifier("privacy.anthropic")
+                Text("Turn off AI for new recordings or remove the key in Settings. Stopping processing prevents further requests. It can’t recall text already sent.")
+            }
+            Section("Your copies") {
+                Text("Your device backup may include transcripts. Lifeline excludes its recording and photo folders from device backups.")
+                Text("Delete a recording in Sessions. Hiding it only removes it from the timeline. Exports can include hidden recordings. Delete any copies you saved to Files separately.")
+            }
         }
+        .scrollContentBackground(.hidden)
+        .linenBackground()
+        .navigationTitle("Privacy and AI")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

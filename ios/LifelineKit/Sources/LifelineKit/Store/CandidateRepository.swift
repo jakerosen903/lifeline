@@ -44,12 +44,23 @@ public struct CandidateRepository: Sendable {
     @discardableResult
     public func insertAll(_ candidates: [Candidate], markingExtracted segment: SegmentID, in sessions: SessionRepository,
                           extending continuations: [Continuation] = []) throws -> Set<CandidateID> {
+        try insertAll(candidates, markingExtracted: segment, extending: continuations, selected: nil)
+    }
+
+    func insertAll(_ candidates: [Candidate], markingExtracted segment: SegmentID, extending continuations: [Continuation],
+                   selected: Segment?) throws -> Set<CandidateID> {
         do {
             return try db.writer.write { db in
                 // A reply can arrive after deletion, even with no new candidates. Check before
                 // touching any earlier card, under the same write lock as the insertions.
-                guard let current = try Segment.fetchOne(db, key: segment.rawValue),
-                      current.status != .localOnly else { throw Error.statusChanged }
+                if let selected {
+                    try Task.checkCancellation()
+                    guard try SessionRepository.segmentToProcess(segment, in: selected.sessionID, db: db) == selected
+                    else { throw Error.statusChanged }
+                } else {
+                    guard let current = try Segment.fetchOne(db, key: segment.rawValue),
+                          current.status != .localOnly else { throw Error.statusChanged }
+                }
                 for candidate in candidates { try candidate.insert(db) }
                 try db.execute(sql: "update segment set status = ? where id = ?", arguments: [SegmentStatus.extracted.rawValue, segment.rawValue])
                 var grown: Set<CandidateID> = []
@@ -87,6 +98,21 @@ public struct CandidateRepository: Sendable {
         try db.writer.write { db in
             try db.execute(sql: "update candidate set status = ?, rejection = ? where id = ?",
                            arguments: [status.rawValue, rejection, id.rawValue])
+        }
+    }
+
+    /// One Okay covers exactly the pending flags on the displayed card. If any
+    /// changed or a write fails, roll back the whole acknowledgement.
+    public func acknowledgeDisclosures(_ ids: [CandidateID]) throws {
+        try db.writer.write { db in
+            for id in ids {
+                try db.execute(sql: """
+                    UPDATE candidate SET status = ?
+                    WHERE id = ? AND kind = ? AND status = ? AND rejection IS NULL
+                    """, arguments: [CandidateStatus.accepted.rawValue, id.rawValue,
+                                     CandidateKind.flag.rawValue, CandidateStatus.pending.rawValue])
+                guard db.changesCount == 1 else { throw Error.statusChanged }
+            }
         }
     }
 
@@ -163,6 +189,13 @@ public struct CandidateRepository: Sendable {
         }
     }
 
+    /// A post-Finish disclosure waits for Okay in the landing or recording detail.
+    /// Keep organizational prompts out of the timeline until then.
+    static let awaitingDisclosure = """
+        SELECT g.session_id FROM candidate c JOIN segment g ON g.id = c.segment_id
+        WHERE c.kind = 'flag' AND c.status = 'pending'
+        """
+
     /// A single read for the timeline. The detail screen can still review a hidden session.
     public func visiblePending() throws -> [Candidate] {
         try db.writer.read { db in
@@ -171,6 +204,7 @@ public struct CandidateRepository: Sendable {
                 JOIN segment g ON g.id = c.segment_id
                 JOIN session s ON s.id = g.session_id
                 WHERE s.hidden_from_timeline = 0 AND c.status = 'pending'
+                  AND s.id NOT IN (\(Self.awaitingDisclosure))
                 ORDER BY s.started_at DESC, s.id, g."index", c.ordinal
                 """)
         }
@@ -184,6 +218,7 @@ public struct CandidateRepository: Sendable {
                 JOIN segment g ON g.id = c.segment_id
                 JOIN session s ON s.id = g.session_id
                 WHERE c.id = ? AND s.hidden_from_timeline = 0
+                  AND s.id NOT IN (\(Self.awaitingDisclosure))
                 """, arguments: [id.rawValue])
         }
     }

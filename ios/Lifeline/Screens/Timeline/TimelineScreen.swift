@@ -118,6 +118,7 @@ struct TimelineScreen: View {
                 Text(viewModel.existingCollectionTitles.isEmpty ? "In your own words." : "Existing: " + viewModel.existingCollectionTitles.joined(separator: ", "))
             }
             .onAppear { viewModel.refresh() }
+            .onChange(of: viewModel.deps.storyAI?.disclosureRevision) { viewModel.refreshWaitingCards() }
     }
 
     /// The list, with the removal notice pinned above the record bar where You shows its notice.

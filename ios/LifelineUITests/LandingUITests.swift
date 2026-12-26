@@ -54,6 +54,40 @@ final class LandingUITests: XCTestCase {
     }
 
     @MainActor
+    private func finishAndCheckSaving(_ app: XCUIApplication) {
+        app.buttons["session.finish"].tap()
+        let saving = app.any("session.saving")
+        XCTAssertTrue(saving.waitForExistence(timeout: 2))
+        XCTAssertTrue(saving.label.contains("Saving your recording…"), saving.label)
+        XCTAssertFalse(app.buttons["session.pause"].exists)
+        XCTAssertFalse(app.buttons["session.finish"].exists)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Saving"
+        shot.lifetime = .keepAlways
+        add(shot)
+        XCTAssertTrue(app.waitHittable(app.buttons["recording.play"], timeout: 10))
+        XCTAssertFalse(saving.exists)
+    }
+
+    @MainActor
+    func testFinishShowsSavingUntilPlaybackIsReady() {
+        let app = launchToTimeline(arguments: ["-uiTesting-localOnly", "-uiTesting-slowFinish"])
+        app.startSession()
+        XCTAssertTrue(app.staticTexts["session.segment"].firstMatch.waitForExistence(timeout: 10))
+        finishAndCheckSaving(app)
+        XCTAssertFalse(app.staticTexts["recording.noTranscript"].exists)
+    }
+
+    @MainActor
+    func testFinishWithoutTranscriptStillShowsSaving() {
+        let app = launchToTimeline(arguments: ["-uiTesting-localOnly", "-uiTesting-noTranscript", "-uiTesting-slowFinish"])
+        app.startSession(review: false)
+        finishAndCheckSaving(app)
+        XCTAssertTrue(app.staticTexts["recording.noTranscript"].exists)
+        XCTAssertFalse(app.any("landing.stillSorting").exists)
+    }
+
+    @MainActor
     func testFinishOpensTheLandingAtOnceAndDoneLands() {
         let app = launchToTimeline()
         app.startSession()
@@ -391,17 +425,29 @@ final class LandingUITests: XCTestCase {
         row.tap()
         let scrubber = again.sliders["recording.seek"]
         XCTAssertTrue(again.waitHittable(scrubber, timeout: 10))
-        scrubber.adjust(toNormalizedSliderPosition: 0.5)
         let resume = again.buttons["recording.play"]
-        XCTAssertTrue(again.waitForLabel(resume, "Resume recording"))
+        // On a busy simulator the slider gesture alone can take over 20 seconds.
+        // Wait for the seek to take effect before tapping. Retry only a dropped
+        // gesture at the initial position, never a failed playback attempt.
+        let startValue = scrubber.value as? String
+        scrubber.adjust(toNormalizedSliderPosition: 0.5)
+        if resume.label == "Play full recording", let startValue, scrubber.value as? String == startValue {
+            scrubber.adjust(toNormalizedSliderPosition: 0.5)
+        }
+        guard resume.wait(for: \.label, toEqual: "Resume recording", timeout: 30) else {
+            XCTFail("Seek did not settle. Button reads \(resume.label), position \(scrubber.value as? String ?? "unknown").")
+            return
+        }
+        XCTAssertNotEqual(scrubber.value as? String, startValue)
         let started = ContinuousClock.now
         resume.tap()
+        let tapped = ContinuousClock.now
         // The eight-second tone has about four seconds left. On a busy runner
         // XCTest can spend the whole clip waiting for idle or capturing a
         // failed predicate's debug snapshot. Read the state directly instead.
         var sawPlayback = false
         var state = resume.label
-        while state != "Play full recording" && started.duration(to: .now) < .seconds(20) {
+        while state != "Play full recording" && tapped.duration(to: .now) < .seconds(30) {
             if state == "Pause recording" { sawPlayback = true }
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
             state = resume.label

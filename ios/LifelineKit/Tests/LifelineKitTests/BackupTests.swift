@@ -596,6 +596,58 @@ private func stagedRestore() throws -> (target: Root, documents: URL) {
         #expect(try FileManager.default.contentsOfDirectory(atPath: tmp.path).sorted() == ["lifeline-export-notes.txt", "notes.txt", "restore-1.lifeline"])
     }
 
+    @Test func launchRemovesOnlyAbandonedRestoreFiles() throws {
+        let tmp = try docs()
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: tmp) }
+        let id = UUID().uuidString
+        let kept = ["restore-notes.lifeline", "restore-\(id).zip", "restore-\(id).lifeline.bak"]
+        for name in kept + ["restore-\(id).lifeline"] {
+            try Data("archive".utf8).write(to: tmp.appending(path: name))
+        }
+        let folder = "restore-\(UUID().uuidString).lifeline"
+        try fm.createDirectory(at: tmp.appending(path: folder), withIntermediateDirectories: false)
+        #expect(Backup.removeTemporaryExports(in: tmp) == 1)
+        #expect(try fm.contentsOfDirectory(atPath: tmp.path).sorted() == (kept + [folder]).sorted())
+    }
+
+    @Test func rejectedAndCancelledRestoreCopiesAreDiscarded() throws {
+        let tmp = try docs()
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: tmp) }
+        let original = tmp.appending(path: "picked.lifeline")
+        try Data("invalid".utf8).write(to: original)
+        #expect(throws: Backup.Error.notAnArchive) { try Backup.RestoreSelection(copying: original, in: tmp) }
+        #expect(try fm.contentsOfDirectory(atPath: tmp.path) == [original.lastPathComponent])
+        #expect(try Data(contentsOf: original) == Data("invalid".utf8))
+
+        let source = try Root(sessions: 1, memories: 1)
+        let manifest = try Backup.export(root: source.url, appVersion: "1.0", to: original, database: source.db)
+        var selection: Backup.RestoreSelection? = try Backup.RestoreSelection(copying: original, in: tmp)
+        #expect(selection?.manifest == manifest)
+        #expect(try archives(in: tmp).count == 2)
+        selection = nil
+        #expect(try fm.contentsOfDirectory(atPath: tmp.path) == [original.lastPathComponent])
+        #expect(try Backup.inspect(original) == manifest)
+    }
+
+    @Test func confirmingRestoreKeepsTheSelectedCopyThroughStaging() throws {
+        let tmp = try docs()
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let source = try Root(sessions: 1, memories: 1)
+        let original = tmp.appending(path: "picked.lifeline")
+        try Backup.export(root: source.url, appVersion: "1.0", to: original, database: source.db)
+        let phone = try Root()
+        let documents = try docs()
+        var selection: Backup.RestoreSelection? = try Backup.RestoreSelection(copying: original, in: tmp)
+        try FileManager.default.removeItem(at: original)
+        try selection?.stage(root: phone.url, appVersion: "1.0", database: phone.db, safetyCopyDirectory: documents)
+        selection = nil
+        #expect(try archives(in: tmp).isEmpty)
+        #expect(try archives(in: documents).count == 1)
+        #expect(try Backup.applyPendingRestore(root: phone.url, safetyCopyDirectory: documents))
+    }
+
     @Test func onlySavingToFilesUpdatesTheExportReceipt() throws {
         let phone = try Root()
         let fm = FileManager.default
