@@ -74,8 +74,11 @@ public enum Backup {
         "Lifeline-\(Self.day(now)).lifeline"
     }
 
-    /// At launch, discard abandoned database snapshots, pending exports and the temporary
-    /// files left by the old share sheet. Each can contain the person's entire archive.
+    private static let restorePrefix = "restore-"
+    private static let restoreSuffix = ".lifeline"
+
+    /// At launch, discard abandoned database snapshots, pending exports, copies made for
+    /// restore and the temporary files left by the old share sheet. Each can hold the whole library.
     @discardableResult
     public static func removeTemporaryExports(in directory: URL = FileManager.default.temporaryDirectory) -> Int {
         let fm = FileManager.default
@@ -83,15 +86,19 @@ public enum Backup {
         var removed = 0
         let prefix = "lifeline-export-"
         for name in names {
+            let item = directory.appending(path: name)
             let workFolder = name.hasPrefix(prefix) && UUID(uuidString: String(name.dropFirst(prefix.count))) != nil
             let oldExport = name.hasPrefix("Lifeline-") && name.hasSuffix(".lifeline")
-            guard workFolder || oldExport else { continue }
-            if (try? fm.removeItem(at: directory.appending(path: name))) != nil { removed += 1 }
+            let restoreCopy = name.hasPrefix(restorePrefix) && name.hasSuffix(restoreSuffix)
+                && UUID(uuidString: String(name.dropFirst(restorePrefix.count).dropLast(restoreSuffix.count))) != nil
+                && (try? item.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+            guard workFolder || oldExport || restoreCopy else { continue }
+            if (try? fm.removeItem(at: item)) != nil { removed += 1 }
         }
         return removed
     }
 
-    /// Where the app's safety copies go: Documents, visible in Files. Callers pass it to
+    /// Safety copies live in the app's Documents directory. Callers pass it to
     /// `stage` and `applyPendingRestore`; tests pass their own folder instead.
     public static func safetyCopyDirectory(fileManager: FileManager = .default) throws -> URL {
         try fileManager.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
@@ -237,6 +244,37 @@ public enum Backup {
     }
 
     // MARK: - Restore
+
+    /// Owns just the private copy while Settings asks for confirmation. The selected
+    /// file in Files and any staged library have separate lifetimes.
+    public final class RestoreSelection: Sendable {
+        public let manifest: BackupManifest
+        private let file: URL
+
+        public init(copying source: URL, in directory: URL = FileManager.default.temporaryDirectory) throws {
+            guard try source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                throw Backup.Error.notAnArchive
+            }
+            let local = directory.appending(path: "\(restorePrefix)\(UUID().uuidString)\(restoreSuffix)")
+            do {
+                try FileManager.default.copyItem(at: source, to: local)
+                manifest = try Backup.inspect(local)
+                file = local
+            } catch {
+                try? FileManager.default.removeItem(at: local)
+                throw error
+            }
+        }
+
+        public func stage(root: URL, appVersion: String, database: AppDatabase, safetyCopyDirectory: URL) throws {
+            try withExtendedLifetime(self) {
+                _ = try Backup.stage(file, root: root, appVersion: appVersion, database: database,
+                                     safetyCopyDirectory: safetyCopyDirectory)
+            }
+        }
+
+        deinit { try? FileManager.default.removeItem(at: file) }
+    }
 
     /// Unpacks to a staging directory, checks the schema, writes the safety copy, leaves the marker.
     @discardableResult
