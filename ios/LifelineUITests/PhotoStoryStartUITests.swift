@@ -215,6 +215,29 @@ final class PhotoStoryStartUITests: XCTestCase {
         XCTAssertFalse(app.any("home.sessionRow").waitForExistence(timeout: 2))
     }
 
+    #if targetEnvironment(simulator)
+    /// Exercise the real inline Photos picker. The file stand-in bypasses its dismissal behavior.
+    @MainActor
+    func testSystemPhotoSelectionKeepsTheStoryPreviewOpen() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication.launchWithPeople(["-uiTesting-localOnly", "-uiTesting-photoAccess", "notAsked"])
+        tapTheEntry(app)
+        let photo = app.images.matching(identifier: "PXGGridLayout-Info").element(boundBy: 1)
+        try XCTSkipUnless(photo.waitForExistence(timeout: 10), "Requires the simulator's sample photos")
+        photo.tap()
+        app.assertPhotoPreview()
+        app.buttons["photo.change"].tap()
+        XCTAssertTrue(photo.waitForExistence(timeout: 10))
+        photo.tap()
+        app.assertPhotoPreview()
+        let question = app.staticTexts["question.preview"].label
+        app.buttons["photo.record"].tap()
+        XCTAssertTrue(app.buttons["session.finish"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.any("session.photo").waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["session.prompt"].label, question)
+    }
+    #endif
+
     @MainActor
     func testSinglePhotoSkipsLibraryAccessAndWaitsForRecord() throws {
         let app = try launch(["-uiTesting-photoAccess", "notAsked"])
